@@ -133,6 +133,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     try {
       const res = await apiRequest<{ audioBase64: string }>('/api/ai/tts', {
         method: 'POST',
+        timeoutMs: 65_000,
         body: JSON.stringify({ text: item.text }),
       });
       if (res.audioBase64) {
@@ -193,6 +194,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         audioBase64?: string | null;
       }>('/api/ai/ask', {
         method: 'POST',
+        timeoutMs: 65_000,
         body: JSON.stringify({
           prompt: clean,
           history: historySnapshot,
@@ -279,6 +281,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             audioBase64?: string | null;
           }>('/api/ai/voice', {
             method: 'POST',
+            timeoutMs: 65_000,
             body: JSON.stringify({
               audioBase64: base64,
               mimeType: actualMime,

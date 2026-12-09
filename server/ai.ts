@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { GoogleGenAI, ThinkingLevel, Type, type Content, type FunctionDeclaration } from '@google/genai';
+import { GoogleGenAI, Type, type Content, type FunctionDeclaration } from '@google/genai';
 import { db, logAudit, logTechnical } from './db.ts';
 import { createNotification, markStudentAttendance } from './pointsAndAttendance.ts';
 import { getAcademyDateString, hashSecret, normalizePhone } from './security.ts';
@@ -21,7 +21,7 @@ function getAiClient(): GoogleGenAI | null {
     cachedAi = new GoogleGenAI({
       apiKey,
       httpOptions: {
-        timeout: 45_000,
+        timeout: 20_000,
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -1222,16 +1222,23 @@ export async function transcribeArabicVoice(params: {
   mimeType: string;
 }): Promise<string> {
   const ai = getAiClient();
-  if (!ai) {
+  const betaAi = getTtsClient();
+  if (!ai && !betaAi) {
     throw new Error('خدمة الذكاء الاصطناعي غير متصلة بمفتاح API على الخادم حالياً.');
   }
 
-  const models = ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+  // gemini-3.5-transcribe requires v1beta; fall back to general multimodal models on v1 if needed.
+  const candidates: Array<{ model: string; client: GoogleGenAI | null }> = [
+    { model: 'gemini-3.5-transcribe', client: betaAi },
+    { model: 'gemini-3.1-flash-lite', client: ai },
+    { model: 'gemini-4-hydrogen', client: ai },
+  ];
   let lastErr: unknown = null;
 
-  for (const modelName of models) {
+  for (const { model: modelName, client } of candidates) {
+    if (!client) continue;
     try {
-      const response = await ai.models.generateContent({
+      const response = await client.models.generateContent({
         model: modelName,
         contents: [
           {
@@ -1291,7 +1298,8 @@ function extractRetryDelayMs(errText: string): number | null {
 
 export async function synthesizeArabicSpeechDetailed(
   text: string,
-  maxChars = 1200
+  maxChars = 1200,
+  options?: { fast?: boolean }
 ): Promise<{ audioBase64: string | null; errorStatus?: number; errorMessage?: string }> {
   const ttsAi = getTtsClient();
   if (!ttsAi) {
@@ -1330,12 +1338,15 @@ export async function synthesizeArabicSpeechDetailed(
     // Ignore DB cache read errors and proceed to live TTS
   }
 
-  const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
+  const ttsModels = options?.fast
+    ? (['gemini-3.8-flash-lite-tts'] as const)
+    : (['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const);
+  const maxAttempts = options?.fast ? 1 : 2;
   let sawQuotaExhausted = false;
   let lastErrText = '';
 
   for (const modelName of ttsModels) {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         const response = await ttsAi.models.generateContent({
           model: modelName,
@@ -1393,13 +1404,13 @@ export async function synthesizeArabicSpeechDetailed(
           sawQuotaExhausted = true;
           const isDaily = /PerDay|daily/i.test(errText);
           const delayMs = extractRetryDelayMs(errText);
-          if (!isDaily && attempt === 0 && delayMs !== null && delayMs <= 12_000) {
+          if (!options?.fast && !isDaily && attempt === 0 && delayMs !== null && delayMs <= 12_000) {
             await new Promise((r) => setTimeout(r, Math.min(delayMs + 600, 8_000)));
             continue;
           }
           break;
         }
-        if (attempt === 0 && /503|UNAVAILABLE|timeout|ECONNRESET/i.test(errText)) {
+        if (!options?.fast && attempt === 0 && /503|UNAVAILABLE|timeout|ECONNRESET/i.test(errText)) {
           await new Promise((r) => setTimeout(r, 900));
           continue;
         }
@@ -1426,8 +1437,12 @@ export async function synthesizeArabicSpeechDetailed(
   };
 }
 
-export async function synthesizeArabicSpeech(text: string, maxChars = 1200): Promise<string | null> {
-  const res = await synthesizeArabicSpeechDetailed(text, maxChars);
+export async function synthesizeArabicSpeech(
+  text: string,
+  maxChars = 1200,
+  options?: { fast?: boolean }
+): Promise<string | null> {
+  const res = await synthesizeArabicSpeechDetailed(text, maxChars, options);
   return res.audioBase64;
 }
 
@@ -1516,7 +1531,9 @@ export async function askQuranAssistant(params: {
         `أنت تخاطب الآن مستخدماً بصلاحية: ${params.userLabel}. أجب دائماً باللغة العربية الواضحة.`,
       ].join('\n');
 
-  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+  const candidateModels = canExecuteSheikhCommands
+    ? (['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const)
+    : (['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const);
   let lastErr: unknown = null;
 
   for (const modelName of candidateModels) {
@@ -1533,9 +1550,6 @@ export async function askQuranAssistant(params: {
           contents,
           config: {
             systemInstruction: permissionRules,
-            ...(modelName === 'gemini-4-hydrogen'
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : {}),
             ...(tools ? { tools } : {}),
           },
         });
@@ -1594,8 +1608,12 @@ export async function askQuranAssistant(params: {
     } catch (err) {
       lastErr = err;
       const errStr = String(err);
-      // Do not fall back if tools were already mutated or if auth key itself is invalid
-      if (actionsExecuted.length > 0 || /401|403|API_KEY|API key/i.test(errStr)) {
+      if (actionsExecuted.length > 0) {
+        const reply = `تم تنفيذ الإجراءات التالية بأمركم: ${actionsExecuted.map((a) => a.summary).join('، ')}.`;
+        return { reply, model: modelName, actionsExecuted };
+      }
+      // Do not fall back if auth key itself is invalid
+      if (/401|403|API_KEY|API key/i.test(errStr)) {
         break;
       }
     }
@@ -2193,10 +2211,6 @@ export async function generatePlatformTourScript(params: {
           ],
           config: {
             systemInstruction: systemPrompt,
-            thinkingConfig:
-              candidateModel === 'gemini-4-hydrogen'
-                ? { thinkingLevel: ThinkingLevel.LOW }
-                : undefined,
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,

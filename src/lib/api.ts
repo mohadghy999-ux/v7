@@ -106,10 +106,11 @@ const API_BASE = ((import.meta as unknown as { env?: Record<string, string | und
 
 export async function apiRequest<T = unknown>(
   path: string,
-  options: RequestInit = {}
+  options: RequestInit & { timeoutMs?: number } = {}
 ): Promise<T> {
-  const headers = new Headers(options.headers || {});
-  if (!headers.has('Content-Type') && options.body) {
+  const { timeoutMs, ...fetchOptions } = options;
+  const headers = new Headers(fetchOptions.headers || {});
+  if (!headers.has('Content-Type') && fetchOptions.body) {
     headers.set('Content-Type', 'application/json');
   }
   if (!headers.has('X-Requested-With')) {
@@ -124,15 +125,16 @@ export async function apiRequest<T = unknown>(
   }
 
   const targetUrl = path.startsWith('http') ? path : `${API_BASE}${path}`;
-  const controller = !options.signal ? new AbortController() : null;
-  const timeoutId = controller ? window.setTimeout(() => controller.abort(), 35_000) : null;
+  const controller = !fetchOptions.signal ? new AbortController() : null;
+  const effectiveTimeout = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : 35_000;
+  const timeoutId = controller ? window.setTimeout(() => controller.abort(), effectiveTimeout) : null;
   let res: Response;
   try {
     res = await fetch(targetUrl, {
       cache: 'no-store',
       credentials: 'include',
-      ...options,
-      signal: options.signal ?? controller?.signal,
+      ...fetchOptions,
+      signal: fetchOptions.signal ?? controller?.signal,
       headers,
     });
   } catch (err) {

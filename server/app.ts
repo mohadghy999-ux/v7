@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { initDatabase } from './db.ts';
 import { registerRoutes } from './routes.ts';
@@ -19,10 +21,83 @@ export function ensureAppInitialized(): Promise<void> {
   return initPromise;
 }
 
+const PRIVATE_GUIDE_VIDEO_PATH = path.resolve(
+  process.cwd(),
+  '.aistudio/artifacts/brain/f07abbcd-b2a5-4d75-bd48-24c812381d75/student_and_parent_guide.mp4'
+);
+
 export function createApiApp(): Express {
   const app = express();
   app.set('trust proxy', true);
   app.use(express.json({ limit: '10mb' }));
+
+  app.get('/api/private-guide-video', (req, res) => {
+    if (!fs.existsSync(PRIVATE_GUIDE_VIDEO_PATH)) {
+      res.status(404).send('Video not found');
+      return;
+    }
+    const stat = fs.statSync(PRIVATE_GUIDE_VIDEO_PATH);
+    const fileSize = stat.size;
+    const isDownload = req.query.download === '1';
+    if (isDownload) {
+      res.setHeader('Content-Disposition', 'attachment; filename="student_and_parent_guide.mp4"');
+    }
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Accept-Ranges', 'bytes');
+
+    const range = req.headers.range;
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+      if (Number.isNaN(start) || start >= fileSize || end >= fileSize || start > end) {
+        res.status(416).setHeader('Content-Range', `bytes */${fileSize}`).end();
+        return;
+      }
+      const chunkSize = end - start + 1;
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+        'Content-Length': chunkSize,
+      });
+      fs.createReadStream(PRIVATE_GUIDE_VIDEO_PATH, { start, end }).pipe(res);
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Length': fileSize });
+    fs.createReadStream(PRIVATE_GUIDE_VIDEO_PATH).pipe(res);
+  });
+
+  app.get('/api/private-guide-player', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>فيديو الشرح التفاعلي — الطالب وولي الأمر</title>
+  <style>
+    body{margin:0;background:#0F172A;color:#F8FAFC;font-family:system-ui,-apple-system,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;box-sizing:border-box;}
+    .wrap{width:100%;max-width:960px;background:#1E293B;border:1px solid #334155;border-radius:20px;padding:20px;box-shadow:0 20px 50px rgba(0,0,0,0.45);}
+    h1{margin:0 0 8px;font-size:20px;font-weight:800;}
+    p{margin:0 0 16px;font-size:13.5px;color:#CBD5E1;line-height:1.6;}
+    video{width:100%;border-radius:14px;background:#000;outline:none;max-height:72vh;}
+    .actions{margin-top:16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;}
+    .btn{display:inline-flex;align-items:center;gap:8px;background:#059669;color:#fff;text-decoration:none;font-weight:800;font-size:14px;padding:11px 20px;border-radius:12px;}
+    .btn:hover{background:#047857;}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>فيديو الشرح التفاعلي الكامل (الطالب + ولي الأمر)</h1>
+    <p>منصة الشيخ عمارة السعدني رحمه الله — شرح صوتي ومرئي لنموذج طالب بالذكاء الاصطناعي وخطوات ولي الأمر على تليجرام.</p>
+    <video controls playsinline preload="metadata" src="/api/private-guide-video"></video>
+    <div class="actions">
+      <a class="btn" href="/api/private-guide-video?download=1" download="student_and_parent_guide.mp4">⬇️ تحميل الفيديو (MP4 - 9.3 MB)</a>
+    </div>
+  </div>
+</body>
+</html>`);
+  });
 
   app.use('/api', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');

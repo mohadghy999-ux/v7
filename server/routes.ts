@@ -41,6 +41,7 @@ import {
   askQuranAssistant,
   generatePlatformTourScript,
   synthesizeArabicSpeech,
+  synthesizeArabicSpeechDetailed,
   synthesizeTourSceneAudio,
   transcribeArabicVoice,
   type TourFocusRole,
@@ -4181,7 +4182,12 @@ export function registerRoutes(app: Express): void {
           userLabel: req.auth!.label,
           history: Array.isArray(history) ? history : undefined,
         });
-        const audioBase64 = speakReply ? await synthesizeArabicSpeech(result.reply) : null;
+        const audioBase64 = speakReply
+          ? await Promise.race([
+              synthesizeArabicSpeech(result.reply, 900, { fast: true }),
+              new Promise<null>((r) => setTimeout(() => r(null), 8_000)),
+            ])
+          : null;
         res.json({
           ...result,
           audioBase64,
@@ -4224,7 +4230,12 @@ export function registerRoutes(app: Express): void {
         });
 
         const shouldSpeak = speakReply !== false;
-        const replyAudioBase64 = shouldSpeak ? await synthesizeArabicSpeech(result.reply) : null;
+        const replyAudioBase64 = shouldSpeak
+          ? await Promise.race([
+              synthesizeArabicSpeech(result.reply, 900, { fast: true }),
+              new Promise<null>((r) => setTimeout(() => r(null), 8_000)),
+            ])
+          : null;
 
         res.json({
           transcript,
@@ -4251,12 +4262,14 @@ export function registerRoutes(app: Express): void {
         res.status(400).json({ error: 'يرجى تحديد النص المطلوب قراءته صوتياً.' });
         return;
       }
-      const audioBase64 = await synthesizeArabicSpeech(text.trim());
-      if (!audioBase64) {
-        res.status(400).json({ error: 'تعذر توليد الصوت حالياً.' });
+      const ttsResult = await synthesizeArabicSpeechDetailed(text.trim());
+      if (!ttsResult.audioBase64) {
+        res.status(ttsResult.errorStatus || 400).json({
+          error: ttsResult.errorMessage || 'تعذر توليد الصوت حالياً.',
+        });
         return;
       }
-      res.json({ audioBase64, audioMimeType: 'audio/wav' });
+      res.json({ audioBase64: ttsResult.audioBase64, audioMimeType: 'audio/wav' });
     })
   );
 
