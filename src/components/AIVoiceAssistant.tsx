@@ -224,7 +224,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     }
   };
 
-  const handlePlayOrFetchTts = async (item: ChatItem) => {
+  const handlePlayOrFetchTts = async (item: ChatItem, silentOnFailure = false) => {
     if (playingId === item.id) {
       stopAudioPlayback();
       return;
@@ -236,7 +236,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     try {
       const res = await apiRequest<{ audioBase64: string }>('/api/ai/tts', {
         method: 'POST',
-        timeoutMs: 65_000,
+        timeoutMs: 30_000,
         body: JSON.stringify({ text: item.text }),
       });
       if (res.audioBase64) {
@@ -246,7 +246,9 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         playBase64Wav(item.id, res.audioBase64);
       }
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'تعذر تشغيل الصوت.');
+      if (!silentOnFailure) {
+        setLocalError(err instanceof Error ? err.message : 'تعذر تشغيل الصوت.');
+      }
     }
   };
 
@@ -401,8 +403,12 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
       };
       setMessages((prev) => [...prev, assistantMsg]);
 
-      if (autoSpeak && res.audioBase64) {
-        playBase64Wav(assistantMsg.id, res.audioBase64);
+      if (autoSpeak) {
+        if (res.audioBase64) {
+          playBase64Wav(assistantMsg.id, res.audioBase64);
+        } else {
+          void handlePlayOrFetchTts(assistantMsg, true);
+        }
       }
       if ((res.actionsExecuted || []).some((a) => a.ok) && onActionsExecuted) {
         await onActionsExecuted();
@@ -501,8 +507,12 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
           };
 
           setMessages((prev) => [...prev, userMsg, assistantMsg]);
-          if (autoSpeak && res.audioBase64) {
-            playBase64Wav(assistantMsg.id, res.audioBase64);
+          if (autoSpeak) {
+            if (res.audioBase64) {
+              playBase64Wav(assistantMsg.id, res.audioBase64);
+            } else {
+              void handlePlayOrFetchTts(assistantMsg, true);
+            }
           }
           if ((res.actionsExecuted || []).some((a) => a.ok) && onActionsExecuted) {
             await onActionsExecuted();

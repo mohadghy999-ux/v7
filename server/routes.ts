@@ -4318,16 +4318,10 @@ export function registerRoutes(app: Express): void {
           });
         }
 
-        const audioBase64 = speakReply
-          ? await Promise.race([
-              synthesizeArabicSpeech(result.reply, 900, { fast: true }),
-              new Promise<null>((r) => setTimeout(() => r(null), 8_000)),
-            ])
-          : null;
         res.json({
           ...result,
-          audioBase64,
-          audioMimeType: audioBase64 ? 'audio/wav' : null,
+          audioBase64: null,
+          audioMimeType: null,
         });
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : 'تعذر تشغيل المساعد الذكي حالياً.';
@@ -4394,21 +4388,13 @@ export function registerRoutes(app: Express): void {
           });
         }
 
-        const shouldSpeak = speakReply !== false;
-        const replyAudioBase64 = shouldSpeak
-          ? await Promise.race([
-              synthesizeArabicSpeech(result.reply, 900, { fast: true }),
-              new Promise<null>((r) => setTimeout(() => r(null), 8_000)),
-            ])
-          : null;
-
         res.json({
           transcript,
           reply: result.reply,
           model: result.model,
           actionsExecuted: result.actionsExecuted,
-          audioBase64: replyAudioBase64,
-          audioMimeType: replyAudioBase64 ? 'audio/wav' : null,
+          audioBase64: null,
+          audioMimeType: null,
         });
       } catch (err) {
         res.status(400).json({

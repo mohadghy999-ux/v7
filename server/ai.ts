@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { GoogleGenAI, Type, type Content, type FunctionDeclaration } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type, type Content, type FunctionDeclaration } from '@google/genai';
 import { db, logAudit, logTechnical } from './db.ts';
 import { createNotification, markStudentAttendance } from './pointsAndAttendance.ts';
 import { getAcademyDateString, hashSecret, normalizePhone } from './security.ts';
@@ -21,7 +21,7 @@ function getAiClient(): GoogleGenAI | null {
     cachedAi = new GoogleGenAI({
       apiKey,
       httpOptions: {
-        timeout: 20_000,
+        timeout: 9_000,
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -40,7 +40,7 @@ function getTtsClient(): GoogleGenAI | null {
       apiKey,
       apiVersion: 'v1beta',
       httpOptions: {
-        timeout: 45_000,
+        timeout: 18_000,
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -1561,9 +1561,10 @@ export async function askQuranAssistant(params: {
         .filter(Boolean)
         .join('\n');
 
-  const candidateModels = canExecuteSheikhCommands
-    ? (['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const)
-    : (['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const);
+  const candidateModels =
+    params.image?.base64 || !canExecuteSheikhCommands
+      ? (['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const)
+      : (['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const);
   let lastErr: unknown = null;
 
   for (const modelName of candidateModels) {
@@ -1574,12 +1575,15 @@ export async function askQuranAssistant(params: {
       let reply = '';
       const tools = canExecuteSheikhCommands ? [{ functionDeclarations: SHEIKH_TOOL_DECLARATIONS }] : undefined;
 
-      for (let step = 0; step < 6; step++) {
+      for (let step = 0; step < 4; step++) {
         const response = await ai.models.generateContent({
           model: modelName,
           contents,
           config: {
             systemInstruction: permissionRules,
+            ...(modelName === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
             ...(tools ? { tools } : {}),
           },
         });
