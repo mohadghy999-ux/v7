@@ -1,11 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Bot,
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ImagePlus,
   Loader2,
   Mic,
+  Pause,
+  Play,
   Send,
   Sparkles,
   Square,
@@ -31,6 +36,23 @@ interface PendingImageAttachment {
   name?: string;
 }
 
+interface QuranRecitationTrack {
+  surahNumber: number;
+  surahName: string;
+  ayahNumber: number;
+  audioUrl: string;
+  ayahText: string | null;
+}
+
+interface QuranRecitationPayload {
+  reciterName: string;
+  surahNumber: number;
+  surahName: string;
+  fromAyah: number;
+  toAyah: number;
+  tracks: QuranRecitationTrack[];
+}
+
 interface ChatItem {
   id: string;
   role: 'user' | 'assistant';
@@ -39,6 +61,7 @@ interface ChatItem {
   imageDataUrl?: string | null;
   failed?: boolean;
   actions?: ExecutedAction[];
+  recitation?: QuranRecitationPayload | null;
   audioBase64?: string | null;
   createdAt: string;
 }
@@ -189,6 +212,22 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     }
   };
 
+  const recitationAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [activeRecitation, setActiveRecitation] = useState<{
+    msgId: string;
+    trackIndex: number;
+    isPlaying: boolean;
+  } | null>(null);
+
+  const stopRecitationPlayback = () => {
+    if (recitationAudioRef.current) {
+      recitationAudioRef.current.pause();
+      recitationAudioRef.current.currentTime = 0;
+      recitationAudioRef.current = null;
+    }
+    setActiveRecitation(null);
+  };
+
   useEffect(() => {
     return () => {
       if (timerRef.current) window.clearInterval(timerRef.current);
@@ -197,6 +236,10 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current = null;
+      }
+      if (recitationAudioRef.current) {
+        recitationAudioRef.current.pause();
+        recitationAudioRef.current = null;
       }
     };
   }, []);
@@ -210,7 +253,57 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
     setPlayingId(null);
   };
 
+  const playRecitationTrack = (msgId: string, recitation: QuranRecitationPayload, trackIdx = 0) => {
+    const track = recitation.tracks[trackIdx];
+    if (!track) {
+      stopRecitationPlayback();
+      return;
+    }
+    stopAudioPlayback();
+    if (recitationAudioRef.current) {
+      recitationAudioRef.current.pause();
+      recitationAudioRef.current = null;
+    }
+
+    const audio = new Audio(track.audioUrl);
+    recitationAudioRef.current = audio;
+    setActiveRecitation({ msgId, trackIndex: trackIdx, isPlaying: true });
+
+    audio.onended = () => {
+      if (trackIdx + 1 < recitation.tracks.length) {
+        playRecitationTrack(msgId, recitation, trackIdx + 1);
+      } else {
+        setActiveRecitation({ msgId, trackIndex: 0, isPlaying: false });
+      }
+    };
+    audio.onerror = () => {
+      setLocalError('تعذر تحميل ملف التلاوة الصوتية حالياً، تأكد من اتصال الإنترنت.');
+      setActiveRecitation((prev) => (prev ? { ...prev, isPlaying: false } : null));
+    };
+    audio.play().catch(() => {
+      setActiveRecitation({ msgId, trackIndex: trackIdx, isPlaying: false });
+    });
+  };
+
+  const toggleRecitationPlay = (msgId: string, recitation: QuranRecitationPayload) => {
+    if (activeRecitation?.msgId === msgId && recitationAudioRef.current) {
+      if (activeRecitation.isPlaying) {
+        recitationAudioRef.current.pause();
+        setActiveRecitation({ ...activeRecitation, isPlaying: false });
+      } else {
+        stopAudioPlayback();
+        recitationAudioRef.current.play().then(
+          () => setActiveRecitation({ ...activeRecitation, isPlaying: true }),
+          () => playRecitationTrack(msgId, recitation, activeRecitation.trackIndex)
+        );
+      }
+      return;
+    }
+    playRecitationTrack(msgId, recitation, 0);
+  };
+
   const playBase64Wav = (msgId: string, base64: string) => {
+    stopRecitationPlayback();
     stopAudioPlayback();
     try {
       const audio = new Audio(`data:audio/wav;base64,${base64}`);
@@ -271,6 +364,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
 
   const handleClearChat = () => {
     stopAudioPlayback();
+    stopRecitationPlayback();
     setLocalError(null);
     setPendingImage(null);
     setMessages((prev) => prev.slice(0, 1));
@@ -380,6 +474,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
       const res = await apiRequest<{
         reply: string;
         actionsExecuted?: ExecutedAction[];
+        recitation?: QuranRecitationPayload | null;
         audioBase64?: string | null;
       }>('/api/ai/ask', {
         method: 'POST',
@@ -398,12 +493,15 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         role: 'assistant',
         text: res.reply,
         actions: res.actionsExecuted || [],
+        recitation: res.recitation || null,
         audioBase64: res.audioBase64 || null,
         createdAt: new Date().toISOString(),
       };
       setMessages((prev) => [...prev, assistantMsg]);
 
-      if (autoSpeak) {
+      if (res.recitation && res.recitation.tracks.length > 0) {
+        playRecitationTrack(assistantMsg.id, res.recitation, 0);
+      } else if (autoSpeak) {
         if (res.audioBase64) {
           playBase64Wav(assistantMsg.id, res.audioBase64);
         } else {
@@ -475,6 +573,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             transcript: string;
             reply: string;
             actionsExecuted?: ExecutedAction[];
+            recitation?: QuranRecitationPayload | null;
             audioBase64?: string | null;
           }>('/api/ai/voice', {
             method: 'POST',
@@ -502,12 +601,15 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             role: 'assistant',
             text: res.reply,
             actions: res.actionsExecuted || [],
+            recitation: res.recitation || null,
             audioBase64: res.audioBase64 || null,
             createdAt: new Date().toISOString(),
           };
 
           setMessages((prev) => [...prev, userMsg, assistantMsg]);
-          if (autoSpeak) {
+          if (res.recitation && res.recitation.tracks.length > 0) {
+            playRecitationTrack(assistantMsg.id, res.recitation, 0);
+          } else if (autoSpeak) {
             if (res.audioBase64) {
               playBase64Wav(assistantMsg.id, res.audioBase64);
             } else {
@@ -545,12 +647,13 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
 
   const quickCommands = isSheikh
     ? [
+        'اقرأ لي آية الكرسي بصوت ياسر الدوسري',
         'اعرض لي ملخص المنصة والطلاب والحضور اليوم',
         'اعتمد جميع المعلمين المعلقين الآن',
-        'افتح تسجيل الطلاب وأغلق وضع الصيانة',
         'أضف ماضي سورة يس غداً للطالب ...',
       ]
     : [
+        'اقرأ لي آية الكرسي بصوت ياسر الدوسري',
         'اقترح خطة مراجعة يومية لجزء عمّ',
         'ما أفضل طريقة لضبط المتشابهات أثناء التسميع؟',
       ];
@@ -720,7 +823,108 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                 </div>
               )}
 
-              {m.role === 'assistant' && (
+              {m.recitation && m.recitation.tracks.length > 0 && (() => {
+                const rec = m.recitation;
+                const isMsgActive = activeRecitation?.msgId === m.id;
+                const currentIdx = isMsgActive ? activeRecitation.trackIndex : 0;
+                const isPlaying = isMsgActive && activeRecitation.isPlaying;
+                const currentTrack = rec.tracks[currentIdx] || rec.tracks[0];
+                return (
+                  <div className="mt-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-xl bg-emerald-700 text-white">
+                          <BookOpen className="h-4 w-4" />
+                        </span>
+                        <div>
+                          <div className="text-xs font-extrabold text-emerald-950">
+                            {rec.reciterName} — سورة {rec.surahName}
+                          </div>
+                          <div className="text-[11px] font-semibold text-emerald-700">
+                            {rec.tracks.length === 1
+                              ? `الآية ${rec.fromAyah}`
+                              : `الآية ${currentTrack.ayahNumber} (من ${rec.fromAyah} إلى ${rec.toAyah})`}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {rec.tracks.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={currentIdx <= 0}
+                            onClick={() => playRecitationTrack(m.id, rec, Math.max(0, currentIdx - 1))}
+                            title="الآية السابقة"
+                            className="rounded-lg border border-emerald-200 bg-white p-1.5 text-emerald-800 hover:bg-emerald-100 disabled:opacity-40 cursor-pointer"
+                          >
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => toggleRecitationPlay(m.id, rec)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white shadow-2xs hover:bg-emerald-800 cursor-pointer"
+                        >
+                          {isPlaying ? (
+                            <>
+                              <Pause className="h-3.5 w-3.5 fill-current" /> إيقاف مؤقت
+                            </>
+                          ) : (
+                            <>
+                              <Play className="h-3.5 w-3.5 fill-current" /> تشغيل التلاوة
+                            </>
+                          )}
+                        </button>
+                        {rec.tracks.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={currentIdx >= rec.tracks.length - 1}
+                            onClick={() =>
+                              playRecitationTrack(m.id, rec, Math.min(rec.tracks.length - 1, currentIdx + 1))
+                            }
+                            title="الآية التالية"
+                            className="rounded-lg border border-emerald-200 bg-white p-1.5 text-emerald-800 hover:bg-emerald-100 disabled:opacity-40 cursor-pointer"
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {currentTrack?.ayahText && (
+                      <div className="rounded-xl border border-emerald-200/80 bg-white px-3.5 py-2.5 text-sm sm:text-base leading-loose font-serif text-slate-900">
+                        ﴿ {currentTrack.ayahText} ﴾{' '}
+                        <span className="text-xs font-sans font-bold text-emerald-700">
+                          [{rec.surahName}: {currentTrack.ayahNumber}]
+                        </span>
+                      </div>
+                    )}
+
+                    {rec.tracks.length > 1 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {rec.tracks.map((tr, idx) => {
+                          const isCurrent = idx === currentIdx && isMsgActive;
+                          return (
+                            <button
+                              key={`${m.id}_tr_${tr.ayahNumber}`}
+                              type="button"
+                              onClick={() => playRecitationTrack(m.id, rec, idx)}
+                              className={`rounded-lg px-2 py-0.5 text-[11px] font-bold transition cursor-pointer ${
+                                isCurrent
+                                  ? 'bg-emerald-700 text-white'
+                                  : 'bg-white border border-emerald-200 text-emerald-900 hover:bg-emerald-100'
+                              }`}
+                            >
+                              آية {tr.ayahNumber}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {m.role === 'assistant' && !m.recitation && (
                 <div className="mt-2 flex items-center justify-end">
                   <button
                     type="button"

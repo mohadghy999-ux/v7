@@ -4,6 +4,7 @@ import { db, logAudit, logTechnical } from './db.ts';
 import { createNotification, markStudentAttendance } from './pointsAndAttendance.ts';
 import { getAcademyDateString, hashSecret, normalizePhone } from './security.ts';
 import { evaluateWirdSession, formatPointsSigned, partitionStudentWirds } from './wirdScoring.ts';
+import { buildYasserDosariRecitation, type QuranRecitationPayload } from './quranRecitation.ts';
 
 function getApiKey(): string | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -187,7 +188,32 @@ async function generateUniqueStudentCode(): Promise<string> {
   return `STD-${Date.now().toString().slice(-5)}`;
 }
 
+const PLAY_QURAN_RECITATION_TOOL: FunctionDeclaration = {
+  name: 'play_quran_recitation',
+  description:
+    'تشغيل تلاوة آية أو مجموعة آيات أو سورة من القرآن الكريم بصوت فضيلة الشيخ ياسر الدوسري. استخدم هذه الأداة فوراً كلما طلب المستخدم قراءة أو تلاوة أو سماع أو تشغيل آية أو آيات أو سورة.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      surahNumber: {
+        type: Type.INTEGER,
+        description: 'رقم السورة في المصحف الشريف من 1 (الفاتحة) إلى 114 (الناس)',
+      },
+      fromAyah: {
+        type: Type.INTEGER,
+        description: 'رقم أول آية مطلوبة (مثال: 255 لآية الكرسي، أو 1 لبداية السورة)',
+      },
+      toAyah: {
+        type: Type.INTEGER,
+        description: 'رقم آخر آية مطلوبة (مساوياً لـ fromAyah إذا طلب آية واحدة، أو نهاية المقطع المطلوب)',
+      },
+    },
+    required: ['surahNumber', 'fromAyah'],
+  },
+};
+
 const SHEIKH_TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  PLAY_QURAN_RECITATION_TOOL,
   {
     name: 'get_platform_snapshot',
     description: 'جلب أحدث حالة للمنصة: الإعدادات، قائمة الطلاب مع رصيدهم وحضورهم اليوم، قائمة المعلمين، الحلقات، العطلات، وطلبات الجوائز.',
@@ -1509,7 +1535,12 @@ export async function askQuranAssistant(params: {
   userLabel: string;
   history?: AIChatHistoryItem[];
   image?: { base64: string; mimeType: string } | null;
-}): Promise<{ reply: string; model: string; actionsExecuted: ExecutedAIAction[] }> {
+}): Promise<{
+  reply: string;
+  model: string;
+  actionsExecuted: ExecutedAIAction[];
+  recitation?: QuranRecitationPayload | null;
+}> {
   const settings = await db.get<{
     academy_name: string;
     ai_enabled: number;
@@ -1540,6 +1571,9 @@ export async function askQuranAssistant(params: {
     ? 'أرفق المستخدم صورة مع رسالته؛ افحص محتواها بدقة (مثل صفحات المصحف الشريف أو التمارين أو الكتابة اليدوية أو لقطات الشاشة) واشرحها وأجب عن طلبه بالعربية الواضحة.'
     : '';
 
+  const recitationInstruction =
+    'عندما يطلب المستخدم قراءة أو سماع أو تلاوة أو تشغيل آية أو مجموعة آيات أو سورة من القرآن الكريم (مثل: اقرأ لي آية الكرسي، شغل سورة الملك، اقرأ من البقرة آية 285 إلى 286)، استدعِ أداة play_quran_recitation فوراً لتشغيلها بصوت الشيخ ياسر الدوسري.';
+
   const permissionRules = canExecuteSheikhCommands
     ? [
         settings.ai_system_rules,
@@ -1547,6 +1581,7 @@ export async function askQuranAssistant(params: {
         `التاريخ الدراسي الحالي بتوقيت القاهرة: ${todayAcademy} (اليوم يتجدد الساعة 3:00 صباحاً).`,
         'لديك صلاحية كاملة بأمر الشيخ لتنفيذ الأوامر الفعلية على إعدادات المنصة كلها والطلاب والمعلمين والحلقات والنقاط والحضور والأوراد (الماضي واللوح) والعطلات والإشعارات عبر الأدوات المتاحة.',
         'عندما يطلب منك الشيخ تعديل أي إعداد أو إدارة طالب أو معلم أو حضور أو نقاط أو ماضي/لوح: نفّذ الأداة فوراً ولا تكتفِ بالكلام، وإذا احتجت معرفة الأسماء أو المعرفات الحالية استدعِ get_platform_snapshot أولاً ثم نفّذ التعديل المطلوب، ثم أكّد للشيخ بإيجاز ووضوح ما تم تنفيذه فعلياً.',
+        recitationInstruction,
         'تكلم دائماً باللغة العربية الفصحى المبسطة والواضحة والمناسبة للعرض النصي والصوتي.',
         imageInstruction,
       ]
@@ -1555,6 +1590,7 @@ export async function askQuranAssistant(params: {
     : [
         settings.ai_system_rules,
         'ممنوع منعاً باتاً تعديل نقاط الطلاب أو تنفيذ أي عمليات إدارية على المنصة أو الطلاب أو المعلمين.',
+        recitationInstruction,
         `أنت تخاطب الآن مستخدماً بصلاحية: ${params.userLabel}. أجب دائماً باللغة العربية الواضحة.`,
         imageInstruction,
       ]
@@ -1570,10 +1606,13 @@ export async function askQuranAssistant(params: {
   for (const modelName of candidateModels) {
     const contents = buildAlternatingContents(params.history, params.prompt, params.image);
     const actionsExecuted: ExecutedAIAction[] = [];
+    let recitationPayload: QuranRecitationPayload | null = null;
 
     try {
       let reply = '';
-      const tools = canExecuteSheikhCommands ? [{ functionDeclarations: SHEIKH_TOOL_DECLARATIONS }] : undefined;
+      const tools = canExecuteSheikhCommands
+        ? [{ functionDeclarations: SHEIKH_TOOL_DECLARATIONS }]
+        : [{ functionDeclarations: [PLAY_QURAN_RECITATION_TOOL] }];
 
       for (let step = 0; step < 4; step++) {
         const response = await ai.models.generateContent({
@@ -1584,19 +1623,86 @@ export async function askQuranAssistant(params: {
             ...(modelName === 'gemini-4-hydrogen'
               ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
               : {}),
-            ...(tools ? { tools } : {}),
+            tools,
           },
         });
 
         const candidateContent = response.candidates?.[0]?.content;
         const calls = response.functionCalls;
 
-        if (canExecuteSheikhCommands && calls && calls.length > 0 && candidateContent) {
+        if (calls && calls.length > 0 && candidateContent) {
           contents.push(candidateContent);
           const functionResponseParts = [];
+          let onlyRecitationCalled = true;
+
           for (const call of calls) {
             const toolName = call.name || '';
             const toolArgs = (call.args || {}) as Record<string, unknown>;
+
+            if (toolName === 'play_quran_recitation') {
+              try {
+                const rec = await buildYasserDosariRecitation({
+                  surahNumber: Number(toolArgs.surahNumber),
+                  fromAyah: Number(toolArgs.fromAyah || 1),
+                  toAyah: toolArgs.toAyah !== undefined ? Number(toolArgs.toAyah) : undefined,
+                });
+                recitationPayload = rec;
+                const rangeDesc =
+                  rec.fromAyah === rec.toAyah
+                    ? `الآية ${rec.fromAyah}`
+                    : `الآيات ${rec.fromAyah} إلى ${rec.toAyah}`;
+                actionsExecuted.push({
+                  tool: 'play_quran_recitation',
+                  label: 'تلاوة الشيخ ياسر الدوسري',
+                  ok: true,
+                  summary: `سورة ${rec.surahName} (${rangeDesc})`,
+                });
+                functionResponseParts.push({
+                  functionResponse: {
+                    id: call.id,
+                    name: toolName,
+                    response: {
+                      ok: true,
+                      reciter: rec.reciterName,
+                      surahName: rec.surahName,
+                      fromAyah: rec.fromAyah,
+                      toAyah: rec.toAyah,
+                      ayahCount: rec.tracks.length,
+                    },
+                  },
+                });
+              } catch (recErr) {
+                onlyRecitationCalled = false;
+                const msg = recErr instanceof Error ? recErr.message : 'تعذر تجهيز التلاوة.';
+                actionsExecuted.push({
+                  tool: 'play_quran_recitation',
+                  label: 'تلاوة الشيخ ياسر الدوسري',
+                  ok: false,
+                  summary: msg,
+                });
+                functionResponseParts.push({
+                  functionResponse: {
+                    id: call.id,
+                    name: toolName,
+                    response: { ok: false, error: msg },
+                  },
+                });
+              }
+              continue;
+            }
+
+            onlyRecitationCalled = false;
+            if (!canExecuteSheikhCommands) {
+              functionResponseParts.push({
+                functionResponse: {
+                  id: call.id,
+                  name: toolName,
+                  response: { ok: false, error: 'هذه الأداة متاحة للإدارة فقط.' },
+                },
+              });
+              continue;
+            }
+
             const execRes = await executeSheikhTool(toolName, toolArgs, {
               role: params.userRole === 'team' ? 'team' : 'sheikh',
               userId: params.userId,
@@ -1612,6 +1718,16 @@ export async function askQuranAssistant(params: {
               },
             });
           }
+
+          if (onlyRecitationCalled && recitationPayload) {
+            const rangeDesc =
+              recitationPayload.fromAyah === recitationPayload.toAyah
+                ? `الآية ${recitationPayload.fromAyah}`
+                : `الآيات ${recitationPayload.fromAyah} إلى ${recitationPayload.toAyah}`;
+            reply = `إليكم تلاوة فضيلة الشيخ ياسر الدوسري — سورة ${recitationPayload.surahName} (${rangeDesc}):`;
+            break;
+          }
+
           contents.push({ role: 'user', parts: functionResponseParts });
           continue;
         }
@@ -1638,13 +1754,13 @@ export async function askQuranAssistant(params: {
         }`,
       });
 
-      return { reply, model: modelName, actionsExecuted };
+      return { reply, model: modelName, actionsExecuted, recitation: recitationPayload };
     } catch (err) {
       lastErr = err;
       const errStr = String(err);
       if (actionsExecuted.length > 0) {
         const reply = `تم تنفيذ الإجراءات التالية بأمركم: ${actionsExecuted.map((a) => a.summary).join('، ')}.`;
-        return { reply, model: modelName, actionsExecuted };
+        return { reply, model: modelName, actionsExecuted, recitation: recitationPayload };
       }
       // Do not fall back if auth key itself is invalid
       if (/401|403|API_KEY|API key/i.test(errStr)) {

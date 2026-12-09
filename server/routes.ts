@@ -4393,6 +4393,7 @@ export function registerRoutes(app: Express): void {
           reply: result.reply,
           model: result.model,
           actionsExecuted: result.actionsExecuted,
+          recitation: result.recitation || null,
           audioBase64: null,
           audioMimeType: null,
         });
