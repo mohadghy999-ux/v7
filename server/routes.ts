@@ -3226,8 +3226,19 @@ export function registerRoutes(app: Express): void {
     requireRoles('team', 'sheikh'),
     ah(async (req: AuthenticatedRequest, res) => {
       const targetId = Number(req.params.id);
-      const target = await db.get<{ id: number; role: string; full_name: string }>(
-        'SELECT id, role, full_name FROM users WHERE id = ?',
+      if (!Number.isInteger(targetId) || targetId <= 0) {
+        res.status(400).json({ error: 'معرف الحساب غير صالح.' });
+        return;
+      }
+
+      const target = await db.get<{
+        id: number;
+        role: string;
+        full_name: string;
+        student_code: string | null;
+        username: string | null;
+      }>(
+        'SELECT id, role, full_name, student_code, username FROM users WHERE id = ?',
         targetId
       );
 
@@ -3247,7 +3258,13 @@ export function registerRoutes(app: Express): void {
         await db.run('UPDATE groups SET teacher_id = NULL WHERE teacher_id = ?', targetId);
       }
 
+      // Remove rows referencing points_transactions with ON DELETE RESTRICT and terminate active sessions/device links before deleting user
+      await db.run('DELETE FROM absence_deduction_transactions WHERE student_id = ?', targetId);
+      await db.run('DELETE FROM user_sessions WHERE user_id = ?', targetId);
+      await db.run('DELETE FROM student_device_accounts WHERE student_id = ?', targetId);
+      await db.run('DELETE FROM account_impersonation_sessions WHERE student_id = ?', targetId);
       await db.run('DELETE FROM users WHERE id = ?', targetId);
+
       await logAudit({
         actorType: req.auth!.role,
         actorId: req.auth!.userId || req.auth!.teamSessionId,
@@ -3255,10 +3272,24 @@ export function registerRoutes(app: Express): void {
         action: 'user_deleted',
         targetType: target.role,
         targetId,
-        details: `حذف حساب: ${target.full_name}`,
+        details: `حذف حساب نهائياً: ${target.full_name}${target.student_code ? ` (${target.student_code})` : ''}`,
       });
 
-      res.json({ ok: true });
+      broadcastCommunityEvent('platform:data_changed', {
+        reason: 'user_deleted',
+        userId: targetId,
+        role: target.role,
+      });
+
+      res.json({
+        ok: true,
+        deletedUser: {
+          id: target.id,
+          role: target.role,
+          fullName: target.full_name,
+          studentCode: target.student_code,
+        },
+      });
     })
   );
 
@@ -4052,6 +4083,7 @@ export function registerRoutes(app: Express): void {
         'technical_logs',
         'whatsapp_settings',
         'whatsapp_message_logs',
+        'student_ai_chat_logs',
       ];
 
       const unionSql = tables.map((t) => `SELECT '${t}' AS tbl, COUNT(*) AS c FROM ${t}`).join(' UNION ALL ');
@@ -4164,24 +4196,128 @@ export function registerRoutes(app: Express): void {
   // ---------------------------------------------------------------------------
   // AI ASSISTANT & VOICE CONVERSATION ENDPOINTS (WITH SHEIKH COMMAND TOOLS)
   // ---------------------------------------------------------------------------
+  const ALLOWED_AI_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']);
+
+  function parseAiImageInput(
+    imageBase64: unknown,
+    imageMimeType: unknown
+  ): { base64: string; mimeType: string; dataUrl: string } | null {
+    if (typeof imageBase64 !== 'string' || !imageBase64.trim()) return null;
+    let rawBase64 = imageBase64.trim();
+    let mime = typeof imageMimeType === 'string' && imageMimeType.trim() ? imageMimeType.trim().toLowerCase() : 'image/jpeg';
+
+    const dataUrlMatch = /^data:([^;]+);base64,(.+)$/i.exec(rawBase64);
+    if (dataUrlMatch) {
+      mime = dataUrlMatch[1].toLowerCase();
+      rawBase64 = dataUrlMatch[2];
+    }
+    if (mime === 'image/jpg') mime = 'image/jpeg';
+    if (!ALLOWED_AI_IMAGE_MIMES.has(mime)) {
+      throw new Error('نوع الصورة غير مدعوم. يُرجى اختيار صورة بصيغة JPG أو PNG أو WebP.');
+    }
+    if (rawBase64.length > 6_000_000) {
+      throw new Error('حجم الصورة كبير جداً، يرجى اختيار صورة أصغر من 4 ميجابايت.');
+    }
+    return {
+      base64: rawBase64,
+      mimeType: mime,
+      dataUrl: `data:${mime};base64,${rawBase64}`,
+    };
+  }
+
+  async function logStudentAiConversationTurn(params: {
+    auth: AuthenticatedRequest['auth'];
+    studentMessage: string;
+    viaVoice?: boolean;
+    imageDataUrl?: string | null;
+    assistantReply?: string | null;
+    modelName?: string | null;
+  }): Promise<void> {
+    if (!params.auth || params.auth.role !== 'student' || !params.auth.userId) return;
+    const studentId = params.auth.userId;
+    const studentName = params.auth.user?.full_name || params.auth.label || `طالب #${studentId}`;
+    const studentCode = params.auth.user?.student_code || null;
+    const tsStudent = new Date().toISOString();
+
+    await db.run(
+      `INSERT INTO student_ai_chat_logs (
+        student_id, student_name, student_code, sender_role, message_text,
+        via_voice, image_data_url, model_name, created_at
+      ) VALUES (?, ?, ?, 'student', ?, ?, ?, NULL, ?)`,
+      studentId,
+      studentName,
+      studentCode,
+      params.studentMessage,
+      params.viaVoice ? 1 : 0,
+      params.imageDataUrl || null,
+      tsStudent
+    );
+
+    if (params.assistantReply && params.assistantReply.trim()) {
+      const tsAssistant = new Date(Date.now() + 1).toISOString();
+      await db.run(
+        `INSERT INTO student_ai_chat_logs (
+          student_id, student_name, student_code, sender_role, message_text,
+          via_voice, image_data_url, model_name, created_at
+        ) VALUES (?, ?, ?, 'assistant', ?, 0, NULL, ?, ?)`,
+        studentId,
+        studentName,
+        studentCode,
+        params.assistantReply.trim(),
+        params.modelName || null,
+        tsAssistant
+      );
+    }
+
+    broadcastCommunityEvent('platform:data_changed', {
+      reason: 'student_ai_chat',
+      studentId,
+    });
+  }
+
   app.post(
     '/api/ai/ask',
     authenticate,
     ah(async (req: AuthenticatedRequest, res) => {
-      const { prompt, history, speakReply } = req.body || {};
-      if (typeof prompt !== 'string' || !prompt.trim()) {
-        res.status(400).json({ error: 'يرجى كتابة سؤالك أو أمرك أولاً.' });
+      const { prompt, history, speakReply, imageBase64, imageMimeType } = req.body || {};
+      const cleanPrompt = typeof prompt === 'string' ? prompt.trim() : '';
+
+      let parsedImage: { base64: string; mimeType: string; dataUrl: string } | null = null;
+      try {
+        parsedImage = parseAiImageInput(imageBase64, imageMimeType);
+      } catch (imgErr) {
+        res.status(400).json({ error: imgErr instanceof Error ? imgErr.message : 'صورة غير صالحة.' });
         return;
       }
 
+      if (!cleanPrompt && !parsedImage) {
+        res.status(400).json({ error: 'يرجى كتابة سؤالك أو إرفاق صورة أولاً.' });
+        return;
+      }
+
+      const effectivePrompt = cleanPrompt || 'اقرأ هذه الصورة وساعدني فيما فيها.';
+
       try {
         const result = await askQuranAssistant({
-          prompt: prompt.trim(),
+          prompt: effectivePrompt,
           userRole: req.auth!.role,
           userId: req.auth!.userId || req.auth!.teamSessionId,
           userLabel: req.auth!.label,
           history: Array.isArray(history) ? history : undefined,
+          image: parsedImage ? { base64: parsedImage.base64, mimeType: parsedImage.mimeType } : null,
         });
+
+        if (req.auth!.role === 'student') {
+          await logStudentAiConversationTurn({
+            auth: req.auth,
+            studentMessage: effectivePrompt,
+            viaVoice: false,
+            imageDataUrl: parsedImage?.dataUrl || null,
+            assistantReply: result.reply,
+            modelName: result.model,
+          });
+        }
+
         const audioBase64 = speakReply
           ? await Promise.race([
               synthesizeArabicSpeech(result.reply, 900, { fast: true }),
@@ -4194,9 +4330,18 @@ export function registerRoutes(app: Express): void {
           audioMimeType: audioBase64 ? 'audio/wav' : null,
         });
       } catch (err) {
-        res.status(400).json({
-          error: err instanceof Error ? err.message : 'تعذر تشغيل المساعد الذكي حالياً.',
-        });
+        const errMsg = err instanceof Error ? err.message : 'تعذر تشغيل المساعد الذكي حالياً.';
+        if (req.auth!.role === 'student') {
+          await logStudentAiConversationTurn({
+            auth: req.auth,
+            studentMessage: effectivePrompt,
+            viaVoice: false,
+            imageDataUrl: parsedImage?.dataUrl || null,
+            assistantReply: `تعذر إتمام الرد: ${errMsg}`,
+            modelName: 'error',
+          }).catch(() => undefined);
+        }
+        res.status(400).json({ error: errMsg });
       }
     })
   );
@@ -4205,13 +4350,21 @@ export function registerRoutes(app: Express): void {
     '/api/ai/voice',
     authenticate,
     ah(async (req: AuthenticatedRequest, res) => {
-      const { audioBase64, mimeType, history, speakReply } = req.body || {};
+      const { audioBase64, mimeType, history, speakReply, imageBase64, imageMimeType } = req.body || {};
       if (typeof audioBase64 !== 'string' || !audioBase64.trim()) {
         res.status(400).json({ error: 'لم يتم استلام تسجيل صوتي صالح.' });
         return;
       }
       if (audioBase64.length > 8_000_000) {
         res.status(400).json({ error: 'التسجيل الصوتي طويل جداً، يرجى تقصير المقطع.' });
+        return;
+      }
+
+      let parsedImage: { base64: string; mimeType: string; dataUrl: string } | null = null;
+      try {
+        parsedImage = parseAiImageInput(imageBase64, imageMimeType);
+      } catch (imgErr) {
+        res.status(400).json({ error: imgErr instanceof Error ? imgErr.message : 'صورة غير صالحة.' });
         return;
       }
 
@@ -4227,7 +4380,19 @@ export function registerRoutes(app: Express): void {
           userId: req.auth!.userId || req.auth!.teamSessionId,
           userLabel: req.auth!.label,
           history: Array.isArray(history) ? history : undefined,
+          image: parsedImage ? { base64: parsedImage.base64, mimeType: parsedImage.mimeType } : null,
         });
+
+        if (req.auth!.role === 'student') {
+          await logStudentAiConversationTurn({
+            auth: req.auth,
+            studentMessage: transcript,
+            viaVoice: true,
+            imageDataUrl: parsedImage?.dataUrl || null,
+            assistantReply: result.reply,
+            modelName: result.model,
+          });
+        }
 
         const shouldSpeak = speakReply !== false;
         const replyAudioBase64 = shouldSpeak
@@ -4250,6 +4415,80 @@ export function registerRoutes(app: Express): void {
           error: err instanceof Error ? err.message : 'تعذر معالجة الرسالة الصوتية حالياً.',
         });
       }
+    })
+  );
+
+  // Team-only monitor of all student conversations with the AI assistant
+  app.get(
+    '/api/admin/ai-student-chats',
+    authenticate,
+    requireRoles('team'),
+    ah(async (req, res) => {
+      const requestedStudentId = req.query.studentId ? Number(req.query.studentId) : null;
+
+      const threads = await db.all<{
+        student_id: number;
+        student_name: string;
+        student_code: string | null;
+        username: string | null;
+        message_count: number;
+        image_count: number;
+        last_message_at: string;
+      }>(
+        `SELECT l.student_id,
+                COALESCE(u.full_name, MAX(l.student_name)) AS student_name,
+                COALESCE(u.student_code, MAX(l.student_code)) AS student_code,
+                u.username,
+                COUNT(*) AS message_count,
+                SUM(CASE WHEN l.image_data_url IS NOT NULL THEN 1 ELSE 0 END) AS image_count,
+                MAX(l.created_at) AS last_message_at
+         FROM student_ai_chat_logs l
+         LEFT JOIN users u ON u.id = l.student_id
+         GROUP BY l.student_id, u.full_name, u.student_code, u.username
+         ORDER BY MAX(l.created_at) DESC`
+      );
+
+      const targetStudentId =
+        requestedStudentId && Number.isInteger(requestedStudentId) && requestedStudentId > 0
+          ? requestedStudentId
+          : threads[0]?.student_id || null;
+
+      const messages = targetStudentId
+        ? await db.all<{
+            id: number;
+            student_id: number;
+            student_name: string;
+            student_code: string | null;
+            sender_role: 'student' | 'assistant';
+            message_text: string;
+            via_voice: number;
+            image_data_url: string | null;
+            model_name: string | null;
+            created_at: string;
+          }>(
+            `SELECT id, student_id, student_name, student_code, sender_role, message_text,
+                    via_voice, image_data_url, model_name, created_at
+             FROM student_ai_chat_logs
+             WHERE student_id = ?
+             ORDER BY created_at ASC, id ASC
+             LIMIT 300`,
+            targetStudentId
+          )
+        : [];
+
+      const totalMessagesRow = await db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM student_ai_chat_logs');
+
+      res.json({
+        selectedStudentId: targetStudentId,
+        totalStudents: threads.length,
+        totalMessages: Number(totalMessagesRow?.cnt || 0),
+        threads: threads.map((t) => ({
+          ...t,
+          message_count: Number(t.message_count || 0),
+          image_count: Number(t.image_count || 0),
+        })),
+        messages,
+      });
     })
   );
 

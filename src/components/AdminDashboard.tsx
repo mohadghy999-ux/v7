@@ -106,6 +106,7 @@ type AdminSection =
   | 'database'
   | 'ai_management'
   | 'ai_permissions'
+  | 'ai_student_chats'
   | 'rewards'
   | 'points'
   | 'attendance'
@@ -315,6 +316,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [sendingTelegramDailyAbsence, setSendingTelegramDailyAbsence] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deleteStudentTarget, setDeleteStudentTarget] = useState<{
+    id: number;
+    full_name: string;
+    student_code: string;
+    username: string;
+  } | null>(null);
+  const [deletingStudent, setDeletingStudent] = useState(false);
+  const [aiStudentChats, setAiStudentChats] = useState<{
+    selectedStudentId: number | null;
+    totalStudents: number;
+    totalMessages: number;
+    threads: Array<{
+      student_id: number;
+      student_name: string;
+      student_code: string | null;
+      username: string | null;
+      message_count: number;
+      image_count: number;
+      last_message_at: string;
+    }>;
+    messages: Array<{
+      id: number;
+      student_id: number;
+      student_name: string;
+      student_code: string | null;
+      sender_role: 'student' | 'assistant';
+      message_text: string;
+      via_voice: number;
+      image_data_url: string | null;
+      model_name: string | null;
+      created_at: string;
+    }>;
+  } | null>(null);
+  const [selectedAiChatStudentId, setSelectedAiChatStudentId] = useState<number | null>(null);
+  const [loadingAiChats, setLoadingAiChats] = useState(false);
+  const [aiChatSearch, setAiChatSearch] = useState('');
+  const [zoomedAiImage, setZoomedAiImage] = useState<string | null>(null);
   const hasLoadedOverviewRef = useRef(false);
   const lastOverviewAtRef = useRef(0);
 
@@ -457,6 +495,59 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   useEffect(() => {
     void loadOverview(hasLoadedOverviewRef.current);
   }, [loadOverview, realtimeTick]);
+
+  const loadStudentAiChats = useCallback(
+    async (explicitStudentId?: number | null) => {
+      if (!isTeam) return;
+      setLoadingAiChats(true);
+      try {
+        const targetId = explicitStudentId !== undefined ? explicitStudentId : selectedAiChatStudentId;
+        const qs = targetId ? `?studentId=${targetId}` : '';
+        const payload = await apiRequest<{
+          selectedStudentId: number | null;
+          totalStudents: number;
+          totalMessages: number;
+          threads: Array<{
+            student_id: number;
+            student_name: string;
+            student_code: string | null;
+            username: string | null;
+            message_count: number;
+            image_count: number;
+            last_message_at: string;
+          }>;
+          messages: Array<{
+            id: number;
+            student_id: number;
+            student_name: string;
+            student_code: string | null;
+            sender_role: 'student' | 'assistant';
+            message_text: string;
+            via_voice: number;
+            image_data_url: string | null;
+            model_name: string | null;
+            created_at: string;
+          }>;
+        }>(`/api/admin/ai-student-chats${qs}`);
+        setAiStudentChats(payload);
+        if (payload.selectedStudentId && payload.selectedStudentId !== selectedAiChatStudentId) {
+          setSelectedAiChatStudentId(payload.selectedStudentId);
+        }
+      } catch {
+        // Ignore background load error
+      } finally {
+        setLoadingAiChats(false);
+      }
+    },
+    [isTeam, selectedAiChatStudentId]
+  );
+
+  useEffect(() => {
+    if (!isTeam) return;
+    if (section === 'ai_student_chats' || section === 'ai_management' || section === 'ai_permissions') {
+      void loadStudentAiChats();
+    }
+  }, [isTeam, section, realtimeTick, loadStudentAiChats]);
 
   const loadTelegramStatus = useCallback(async () => {
     if (isTeacher) return;
@@ -602,6 +693,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر التحديث.');
+    }
+  };
+
+  const handleConfirmDeleteStudent = async () => {
+    if (!isTeam || !deleteStudentTarget || deletingStudent) return;
+    setDeletingStudent(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/users/${deleteStudentTarget.id}`, {
+        method: 'DELETE',
+      });
+      if (selectedWirdStudent?.id === deleteStudentTarget.id) {
+        setSelectedWirdStudent(null);
+      }
+      const deletedName = deleteStudentTarget.full_name;
+      setDeleteStudentTarget(null);
+      showSuccess(`تم حذف الطالب (${deletedName}) نهائياً وإلغاء حسابه بنجاح.`);
+      await loadOverview();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر حذف حساب الطالب.');
+    } finally {
+      setDeletingStudent(false);
     }
   };
 
@@ -1202,6 +1315,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     ...(isTeam ? [{ id: 'troubleshooting' as AdminSection, label: 'تشخيص وإصلاح المنصة', icon: <Wrench className="h-4 w-4" /> }] : []),
     ...(isTeam ? [{ id: 'database' as AdminSection, label: 'حالة قاعدة البيانات', icon: <Database className="h-4 w-4" /> }] : []),
     ...(isTeam ? [{ id: 'ai_permissions' as AdminSection, label: 'صلاحيات الذكاء الاصطناعي', icon: <Sliders className="h-4 w-4" /> }] : []),
+    ...(isTeam ? [{ id: 'ai_student_chats' as AdminSection, label: 'محادثات الطلاب مع AI', icon: <Bot className="h-4 w-4" /> }] : []),
     ...(isTeam ? [{ id: 'reports' as AdminSection, label: 'التقارير والإحصائيات', icon: <FileBarChart className="h-4 w-4" /> }] : []),
     ...(isTeam ? [{ id: 'audit' as AdminSection, label: 'سجل التدقيق', icon: <Shield className="h-4 w-4" /> }] : []),
   ];
@@ -2176,6 +2290,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                             {st.status === 'active' ? 'إيقاف' : 'تفعيل'}
                                           </button>
                                         )}
+                                        {isTeam && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setDeleteStudentTarget({
+                                                id: st.id,
+                                                full_name: st.full_name,
+                                                student_code: st.student_code,
+                                                username: st.username,
+                                              })
+                                            }
+                                            title={`حذف الطالب ${st.full_name} نهائياً وإلغاء حسابه`}
+                                            className="inline-flex items-center gap-1 rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-600 hover:text-white hover:border-rose-600 transition cursor-pointer"
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                            حذف نهائي
+                                          </button>
+                                        )}
                                       </div>
                                     </td>
                                   </tr>
@@ -2313,20 +2445,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                       {data.students.map((st) => (
-                        <div key={st.id} className="rounded-xl border border-slate-200 p-4 flex items-center justify-between">
-                          <div>
-                            <div className="font-bold text-sm text-slate-900">{st.full_name}</div>
-                            <div className="text-xs text-slate-500 font-mono-num" dir="ltr">
+                        <div key={st.id} className="rounded-xl border border-slate-200 p-4 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm text-slate-900 truncate">{st.full_name}</div>
+                            <div className="text-xs text-slate-500 font-mono-num truncate" dir="ltr">
                               {st.student_code} · {st.username}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onStartImpersonation(st.id, impersonateReason)}
-                            className="rounded-lg bg-emerald-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-900"
-                          >
-                            فتح الحساب
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onStartImpersonation(st.id, impersonateReason)}
+                              className="rounded-lg bg-emerald-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-900 cursor-pointer"
+                            >
+                              فتح الحساب
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteStudentTarget({
+                                  id: st.id,
+                                  full_name: st.full_name,
+                                  student_code: st.student_code,
+                                  username: st.username,
+                                })
+                              }
+                              title={`حذف الطالب ${st.full_name} نهائياً وإلغاء حسابه`}
+                              className="inline-flex items-center gap-1 rounded-lg bg-rose-50 border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-600 hover:text-white hover:border-rose-600 transition cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              حذف
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -2588,6 +2738,167 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     aiEnabled={Boolean(data.settings.ai_enabled)}
                     onActionsExecuted={loadOverview}
                   />
+                </div>
+              )}
+
+              {/* 8B. STUDENT AI CHATS MONITOR (TEAM ONLY) */}
+              {isTeam && (section === 'ai_student_chats' || section === 'ai_management' || section === 'ai_permissions') && (
+                <div className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                          محادثات الطلاب مع المساعد الذكي (AI)
+                        </h2>
+                        <span className="rounded-full bg-sky-50 border border-sky-200 px-2.5 py-0.5 text-[11px] font-bold text-[#0086BA]">
+                          {aiStudentChats?.totalStudents || 0} طلاب · {aiStudentChats?.totalMessages || 0} رسالة
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        متابعة مباشرة لجميع الأسئلة النصية والصوتية والصور التي يرسلها الطلاب للمساعد الذكي مع ردوده الكاملة.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadStudentAiChats()}
+                      disabled={loadingAiChats}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${loadingAiChats ? 'animate-spin' : ''}`} />
+                      تحديث المحادثات
+                    </button>
+                  </div>
+
+                  {(!aiStudentChats || aiStudentChats.threads.length === 0) ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-8 text-center text-sm text-slate-500">
+                      لا توجد محادثات مسجلة بين الطلاب والمساعد الذكي حتى الآن.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                      {/* Students Thread List */}
+                      <div className="lg:col-span-4 space-y-2.5">
+                        <input
+                          type="text"
+                          value={aiChatSearch}
+                          onChange={(e) => setAiChatSearch(e.target.value)}
+                          placeholder="ابحث باسم الطالب أو الكود..."
+                          className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs focus:border-[#00A8E8] focus:bg-white focus:outline-none"
+                        />
+                        <div className="max-h-[420px] overflow-y-auto space-y-2 pr-0.5">
+                          {aiStudentChats.threads
+                            .filter((t) => {
+                              const q = aiChatSearch.trim().toLowerCase();
+                              if (!q) return true;
+                              return (
+                                t.student_name.toLowerCase().includes(q) ||
+                                (t.student_code || '').toLowerCase().includes(q) ||
+                                (t.username || '').toLowerCase().includes(q)
+                              );
+                            })
+                            .map((t) => {
+                              const isSelected = aiStudentChats.selectedStudentId === t.student_id;
+                              return (
+                                <button
+                                  key={t.student_id}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedAiChatStudentId(t.student_id);
+                                    void loadStudentAiChats(t.student_id);
+                                  }}
+                                  className={`w-full text-right rounded-xl border p-3 transition cursor-pointer ${
+                                    isSelected
+                                      ? 'border-[#00A8E8] bg-sky-50/70 shadow-2xs'
+                                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-bold text-sm text-slate-900 truncate">{t.student_name}</span>
+                                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 shrink-0">
+                                      {t.message_count} رسالة
+                                    </span>
+                                  </div>
+                                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                                    <span className="font-mono-num truncate" dir="ltr">
+                                      {t.student_code || `#${t.student_id}`}
+                                    </span>
+                                    {t.image_count > 0 && (
+                                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                        <ImageIcon className="h-3 w-3" /> {t.image_count}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="mt-1 text-[10px] text-slate-400">
+                                    آخر نشاط: {formatArabicDateTime(t.last_message_at)}
+                                  </div>
+                                </button>
+                              );
+                            })}
+                        </div>
+                      </div>
+
+                      {/* Selected Student AI Conversation */}
+                      <div className="lg:col-span-8 flex flex-col rounded-xl border border-slate-200 bg-[#F8FAFC]">
+                        <div className="border-b border-slate-200 bg-white px-4 py-3 rounded-t-xl flex items-center justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-sm text-slate-900">
+                              {aiStudentChats.threads.find((t) => t.student_id === aiStudentChats.selectedStudentId)
+                                ?.student_name || 'محادثة الطالب'}
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono-num" dir="ltr">
+                              {aiStudentChats.threads.find((t) => t.student_id === aiStudentChats.selectedStudentId)
+                                ?.student_code || ''}
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            {aiStudentChats.messages.length} رسالة معروضة
+                          </span>
+                        </div>
+                        <div className="max-h-[420px] overflow-y-auto p-4 space-y-3">
+                          {aiStudentChats.messages.map((msg) => (
+                            <div
+                              key={msg.id}
+                              className={`flex flex-col ${
+                                msg.sender_role === 'student' ? 'items-start' : 'items-end'
+                              }`}
+                            >
+                              <div
+                                className={`max-w-[86%] rounded-2xl px-4 py-2.5 text-xs sm:text-sm leading-relaxed shadow-2xs ${
+                                  msg.sender_role === 'student'
+                                    ? 'bg-[#00A8E8] text-white'
+                                    : 'bg-white border border-slate-200 text-slate-800'
+                                }`}
+                              >
+                                <div className="mb-1 flex flex-wrap items-center gap-2 text-[10px] font-bold opacity-85">
+                                  <span>{msg.sender_role === 'student' ? msg.student_name : 'المساعد الذكي (AI)'}</span>
+                                  {Boolean(msg.via_voice) && (
+                                    <span className="inline-flex items-center gap-0.5 rounded-full bg-white/20 px-1.5 py-0.5">
+                                      <Mic className="h-2.5 w-2.5" /> صوتي
+                                    </span>
+                                  )}
+                                  <span className="font-normal">{formatArabicDateTime(msg.created_at)}</span>
+                                </div>
+                                {msg.image_data_url && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setZoomedAiImage(msg.image_data_url)}
+                                    className="mb-2 block overflow-hidden rounded-xl border border-white/30 bg-black/10 cursor-zoom-in"
+                                    title="اضغط لتكبير الصورة"
+                                  >
+                                    <img
+                                      src={msg.image_data_url}
+                                      alt="صورة أرسلها الطالب"
+                                      className="max-h-48 max-w-full object-contain"
+                                    />
+                                  </button>
+                                )}
+                                <div className="whitespace-pre-wrap">{msg.message_text}</div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -4264,6 +4575,89 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </form>
         </div>
       )}
+
+      {/* Permanent Student Delete Confirmation Modal (Team Only) */}
+      {isTeam && deleteStudentTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-6 shadow-xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-700">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">تأكيد حذف الطالب نهائياً</h3>
+                  <p className="text-xs text-rose-700 font-medium">هذا الإجراء لا يمكن التراجع عنه</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingStudent}
+                onClick={() => setDeleteStudentTarget(null)}
+                className="text-slate-400 hover:text-slate-600 disabled:opacity-50"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm space-y-1">
+              <div className="font-bold text-slate-900">{deleteStudentTarget.full_name}</div>
+              <div className="text-xs text-slate-500 font-mono-num" dir="ltr">
+                {deleteStudentTarget.student_code} · {deleteStudentTarget.username}
+              </div>
+            </div>
+
+            <p className="text-xs leading-relaxed text-slate-600">
+              سيتم حذف حساب الطالب نهائياً من المنصة وإلغاء كافة جلسات الدخول المسجلة له، وحذف جميع سجلات الحضور
+              والتسميع والنقاط والمكافآت والمحادثات المرتبطة به بشكل كامل.
+            </p>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletingStudent}
+                onClick={() => setDeleteStudentTarget(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={deletingStudent}
+                onClick={handleConfirmDeleteStudent}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-2xs hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {deletingStudent ? 'جاري الحذف النهائي...' : 'تأكيد الحذف النهائي وإلغاء الحساب'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Zoomed Student AI Attachment Modal */}
+      {zoomedAiImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setZoomedAiImage(null)}
+        >
+          <div className="relative max-w-3xl max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setZoomedAiImage(null)}
+              className="absolute -top-3 -left-3 rounded-full bg-white p-1.5 text-slate-900 shadow-lg hover:bg-slate-100 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <img
+              src={zoomedAiImage}
+              alt="صورة محادثة الطالب"
+              className="max-h-[85vh] max-w-full rounded-2xl border border-white/20 bg-white object-contain shadow-2xl"
+            />
+          </div>
+        </div>
+      )}
+
       <AccountSwitcherModal
         open={showSwitcher}
         onClose={() => setShowSwitcher(false)}

@@ -826,6 +826,20 @@ const SQLITE_SCHEMA_SQL = `
     sent_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_wa_logs_sent ON whatsapp_message_logs(sent_at DESC);
+
+  CREATE TABLE IF NOT EXISTS student_ai_chat_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    student_name TEXT NOT NULL,
+    student_code TEXT,
+    sender_role TEXT NOT NULL CHECK (sender_role IN ('student', 'assistant')),
+    message_text TEXT NOT NULL,
+    via_voice INTEGER NOT NULL DEFAULT 0,
+    image_data_url TEXT,
+    model_name TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_student_ai_chat_student ON student_ai_chat_logs(student_id, created_at DESC);
 `;
 
 const POSTGRES_SCHEMA_SQL = `
@@ -1264,6 +1278,20 @@ const POSTGRES_SCHEMA_SQL = `
     sent_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_wa_logs_sent ON whatsapp_message_logs(sent_at DESC);
+
+  CREATE TABLE IF NOT EXISTS student_ai_chat_logs (
+    id SERIAL PRIMARY KEY,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    student_name TEXT NOT NULL,
+    student_code TEXT,
+    sender_role TEXT NOT NULL CHECK (sender_role IN ('student', 'assistant')),
+    message_text TEXT NOT NULL,
+    via_voice INTEGER NOT NULL DEFAULT 0,
+    image_data_url TEXT,
+    model_name TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_student_ai_chat_student ON student_ai_chat_logs(student_id, created_at DESC);
 `;
 
 export async function initDatabase(): Promise<void> {

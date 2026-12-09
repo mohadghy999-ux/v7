@@ -1,14 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
+  Camera,
   CheckCircle2,
+  ImagePlus,
   Loader2,
   Mic,
   Send,
   Sparkles,
   Square,
+  SwitchCamera,
   Volume2,
   VolumeX,
+  X,
   XCircle,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
@@ -20,11 +24,19 @@ interface ExecutedAction {
   summary: string;
 }
 
+interface PendingImageAttachment {
+  base64: string;
+  mimeType: string;
+  previewDataUrl: string;
+  name?: string;
+}
+
 interface ChatItem {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   viaVoice?: boolean;
+  imageDataUrl?: string | null;
   failed?: boolean;
   actions?: ExecutedAction[];
   audioBase64?: string | null;
@@ -51,6 +63,70 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+function compressImageDataUrl(dataUrl: string, name?: string): Promise<PendingImageAttachment> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 1280;
+      let width = img.naturalWidth || img.width;
+      let height = img.naturalHeight || img.height;
+      if (width > maxDim || height > maxDim) {
+        if (width >= height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, width);
+      canvas.height = Math.max(1, height);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('تعذر تجهيز الصورة للمعالجة.'));
+        return;
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
+      const commaIdx = compressedUrl.indexOf(',');
+      const base64 = commaIdx >= 0 ? compressedUrl.slice(commaIdx + 1) : compressedUrl;
+      resolve({
+        base64,
+        mimeType: 'image/jpeg',
+        previewDataUrl: compressedUrl,
+        name,
+      });
+    };
+    img.onerror = () => reject(new Error('تعذر قراءة الصورة المختارة.'));
+    img.src = dataUrl;
+  });
+}
+
+function readFileAsCompressedImage(file: File): Promise<PendingImageAttachment> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('يرجى اختيار ملف صورة صالح فقط.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = async () => {
+      try {
+        const rawUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!rawUrl) throw new Error('تعذر قراءة الصورة.');
+        const compressed = await compressImageDataUrl(rawUrl, file.name);
+        resolve(compressed);
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('تعذر تجهيز الصورة.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
   isSheikh,
   isTeam,
@@ -62,12 +138,14 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
       id: 'welcome',
       role: 'assistant',
       text: isSheikh
-        ? 'أهلاً بكم فضيلة الشيخ! أنا المساعد الصوتي التنفيذي للمنصة. يمكنك التحدث معي بالصوت أو الكتابة وسأنفذ أوامرك مباشرة على إعدادات المنصة والطلاب والمعلمين والحلقات والحضور والنقاط والأوراد.'
-        : 'أهلاً بك! أنا المساعد الذكي للمنصة، يمكنك التحدث معي بالصوت أو الكتابة للاستشارة والمتابعة.',
+        ? 'أهلاً بكم فضيلة الشيخ! أنا المساعد الصوتي التنفيذي للمنصة. يمكنك التحدث معي بالصوت أو الكتابة أو إرفاق صورة وسأنفذ أوامرك مباشرة على إعدادات المنصة والطلاب والمعلمين والحلقات والحضور والنقاط والأوراد.'
+        : 'أهلاً بك! أنا المساعد الذكي للمنصة، يمكنك التحدث معي بالصوت أو الكتابة أو تصوير/إرفاق صورة للاستشارة والمتابعة.',
       createdAt: new Date().toISOString(),
     },
   ]);
   const [prompt, setPrompt] = useState('');
+  const [pendingImage, setPendingImage] = useState<PendingImageAttachment | null>(null);
+  const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -75,8 +153,18 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
+  // Live Camera Modal State
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraFacingMode, setCameraFacingMode] = useState<'environment' | 'user'>('environment');
+  const [cameraStarting, setCameraStarting] = useState(false);
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingImageRef = useRef<PendingImageAttachment | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const cancelRecordRef = useRef(false);
   const timerRef = useRef<number | null>(null);
@@ -84,13 +172,28 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    pendingImageRef.current = pendingImage;
+  }, [pendingImage]);
+
+  useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, sending]);
+
+  const stopCameraStream = () => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      cameraStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  };
 
   useEffect(() => {
     return () => {
       if (timerRef.current) window.clearInterval(timerRef.current);
       if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
+      stopCameraStream();
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current = null;
@@ -151,7 +254,6 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
 
   const buildHistoryPayload = () => {
     const valid = messages.filter((m) => m.id !== 'welcome' && !m.failed && m.text.trim().length > 0);
-    // Ensure alternating user -> assistant pairs starting with user
     const alternating: Array<{ role: 'user' | 'assistant'; text: string }> = [];
     for (const item of valid.slice(-8)) {
       if (alternating.length === 0 && item.role !== 'user') continue;
@@ -168,23 +270,108 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
   const handleClearChat = () => {
     stopAudioPlayback();
     setLocalError(null);
+    setPendingImage(null);
     setMessages((prev) => prev.slice(0, 1));
+  };
+
+  const handleImageFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLocalError(null);
+    try {
+      const attached = await readFileAsCompressedImage(file);
+      setPendingImage(attached);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'تعذر إرفاق الصورة.');
+    }
+  };
+
+  const startLiveCamera = async (facing: 'environment' | 'user' = cameraFacingMode) => {
+    if (isDisabledForUser || sending) return;
+    setLocalError(null);
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      nativeCameraInputRef.current?.click();
+      return;
+    }
+
+    stopCameraStream();
+    setCameraOpen(true);
+    setCameraStarting(true);
+
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facing } },
+          audio: false,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+      cameraStreamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => undefined);
+      }
+    } catch {
+      stopCameraStream();
+      setCameraOpen(false);
+      // Fallback to native file/camera chooser when direct webcam access is blocked or unavailable
+      nativeCameraInputRef.current?.click();
+    } finally {
+      setCameraStarting(false);
+    }
+  };
+
+  const handleCaptureCameraFrame = async () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      setLocalError('الكاميرا ليست جاهزة بعد، انتظر لحظة ثم حاول مجدداً.');
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const rawDataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    try {
+      const compressed = await compressImageDataUrl(rawDataUrl, 'camera_capture.jpg');
+      setPendingImage(compressed);
+      stopCameraStream();
+      setCameraOpen(false);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'تعذر التقاط الصورة.');
+    }
+  };
+
+  const handleCloseCamera = () => {
+    stopCameraStream();
+    setCameraOpen(false);
   };
 
   const sendTextPrompt = async (textToSend: string) => {
     const clean = textToSend.trim();
-    if (!clean || sending || isDisabledForUser) return;
+    const attached = pendingImage;
+    if ((!clean && !attached) || sending || isDisabledForUser) return;
+
+    const displayText = clean || 'اقرأ هذه الصورة وساعدني فيما فيها.';
     setLocalError(null);
     const historySnapshot = buildHistoryPayload();
     const userMsgId = `u_${Date.now()}`;
     const userMsg: ChatItem = {
       id: userMsgId,
       role: 'user',
-      text: clean,
+      text: displayText,
+      imageDataUrl: attached?.previewDataUrl || null,
       createdAt: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, userMsg]);
     setPrompt('');
+    setPendingImage(null);
     setSending(true);
 
     try {
@@ -197,6 +384,8 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         timeoutMs: 65_000,
         body: JSON.stringify({
           prompt: clean,
+          imageBase64: attached?.base64 || undefined,
+          imageMimeType: attached?.mimeType || undefined,
           history: historySnapshot,
           speakReply: autoSpeak,
         }),
@@ -271,6 +460,8 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
           return;
         }
 
+        const attached = pendingImageRef.current;
+        setPendingImage(null);
         setSending(true);
         try {
           const base64 = await blobToBase64(blob);
@@ -285,6 +476,8 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             body: JSON.stringify({
               audioBase64: base64,
               mimeType: actualMime,
+              imageBase64: attached?.base64 || undefined,
+              imageMimeType: attached?.mimeType || undefined,
               history: buildHistoryPayload(),
               speakReply: autoSpeak,
             }),
@@ -295,6 +488,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             role: 'user',
             text: res.transcript,
             viaVoice: true,
+            imageDataUrl: attached?.previewDataUrl || null,
             createdAt: new Date().toISOString(),
           };
           const assistantMsg: ChatItem = {
@@ -353,6 +547,23 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
 
   return (
     <div className="rounded-3xl border border-slate-100 bg-white p-5 sm:p-6 shadow-[0_10px_34px_-12px_rgba(15,23,42,0.08)] space-y-4">
+      {/* Hidden file inputs for image attach & native camera fallback */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleImageFileSelected}
+        className="hidden"
+      />
+      <input
+        ref={nativeCameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleImageFileSelected}
+        className="hidden"
+      />
+
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
         <div className="flex items-center gap-3">
@@ -374,10 +585,10 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               {isSheikh
-                ? 'تحدّث صوتياً أو اكتب أوامرك لتعديل إعدادات المنصة والطلاب والمعلمين والحضور والنقاط والأوراد فوراً.'
+                ? 'تحدّث صوتياً أو اكتب أوامرك أو أرفق صورة لتعديل إعدادات المنصة والطلاب والمعلمين والحلقات والنقاط والأوراد فوراً.'
                 : isTeam
-                ? 'محادثة صوتية ونصية مع المساعد الذكي.'
-                : 'تحدث صوتياً أو اكتب استفسارك للمساعد القرآني الذكي.'}
+                ? 'محادثة صوتية ونصية ومصوّرة مع المساعد الذكي.'
+                : 'تحدث صوتياً أو اكتب استفسارك أو صوّر صفحة المصحف وأرفقها للمساعد القرآني الذكي.'}
             </p>
           </div>
         </div>
@@ -414,7 +625,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         </div>
       )}
 
-      {/* Quick Sheikh Commands */}
+      {/* Quick Commands */}
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400 ml-1">
           <Sparkles className="h-3.5 w-3.5 text-[#0096D6]" />
@@ -458,6 +669,22 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
               {m.viaVoice && (
                 <div className="mb-1 inline-flex items-center gap-1 rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-bold">
                   <Mic className="h-3 w-3" /> رسالة صوتية
+                </div>
+              )}
+              {m.imageDataUrl && (
+                <div className="mb-2">
+                  <button
+                    type="button"
+                    onClick={() => setZoomedImageUrl(m.imageDataUrl || null)}
+                    className="block overflow-hidden rounded-xl border border-white/30 bg-black/10 cursor-zoom-in"
+                    title="اضغط لتكبير الصورة"
+                  >
+                    <img
+                      src={m.imageDataUrl}
+                      alt="صورة مرفقة"
+                      className="max-h-48 max-w-full object-contain"
+                    />
+                  </button>
                 </div>
               )}
               <div className="whitespace-pre-wrap">{m.text}</div>
@@ -515,7 +742,36 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
         <div ref={scrollEndRef} />
       </div>
 
-      {/* Input & Voice Bar */}
+      {/* Pending Image Attachment Preview */}
+      {pendingImage && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50/70 px-3 py-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src={pendingImage.previewDataUrl}
+              alt="معاينة الصورة المرفقة"
+              className="h-14 w-14 rounded-xl border border-sky-200 object-cover bg-white shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-900 truncate">
+                صورة جاهزة للإرسال مع الرسالة
+              </div>
+              <div className="text-[11px] text-slate-500">
+                يمكنك كتابة سؤالك أو إرسال الصورة مباشرة أو التسجيل الصوتي معها.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPendingImage(null)}
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-100 hover:text-rose-700 cursor-pointer shrink-0"
+            title="إزالة الصورة"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Input, Image, Camera & Voice Bar */}
       <div className="flex flex-wrap items-center gap-2">
         {recording ? (
           <div className="flex flex-1 items-center justify-between gap-3 rounded-2xl border-2 border-rose-400 bg-rose-50 px-4 py-2.5">
@@ -550,17 +806,37 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
               e.preventDefault();
               sendTextPrompt(prompt);
             }}
-            className="flex flex-1 items-center gap-2"
+            className="flex flex-1 flex-wrap items-center gap-2"
           >
             <button
               type="button"
               disabled={sending || isDisabledForUser}
               onClick={startVoiceRecording}
               title="اضغط للتحدث بالصوت"
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-[#00A8E8] px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-2xl bg-[#00A8E8] px-3.5 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer shrink-0"
             >
               <Mic className="h-4 w-4" />
               تحدث صوتياً
+            </button>
+            <button
+              type="button"
+              disabled={sending || isDisabledForUser}
+              onClick={() => startLiveCamera(cameraFacingMode)}
+              title="التقاط صورة بالكاميرا وإرسالها للمساعد الذكي"
+              className="inline-flex items-center gap-1.5 rounded-2xl border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs font-bold text-[#0086BA] hover:bg-sky-100 disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <Camera className="h-4 w-4" />
+              <span className="hidden sm:inline">تصوير</span>
+            </button>
+            <button
+              type="button"
+              disabled={sending || isDisabledForUser}
+              onClick={() => fileInputRef.current?.click()}
+              title="إرفاق صورة من الجهاز"
+              className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              <ImagePlus className="h-4 w-4" />
+              <span className="hidden sm:inline">إرفاق صورة</span>
             </button>
             <input
               type="text"
@@ -569,6 +845,8 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
                   ? 'المساعد الذكي معطّل حالياً من إدارة المنصة'
                   : isSheikh
                   ? 'اكتب أمرك للمساعد الذكي (مثال: اعتمد المعلمين، عدّل نقاط طالب، غيّر إعدادات المنصة)...'
+                  : pendingImage
+                  ? 'اكتب سؤالك حول الصورة أو اضغط إرسال مباشرة...'
                   : 'اكتب سؤالك للمساعد الذكي...'
               }
               value={prompt}
@@ -578,7 +856,7 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
             />
             <button
               type="submit"
-              disabled={sending || isDisabledForUser || !prompt.trim()}
+              disabled={sending || isDisabledForUser || (!prompt.trim() && !pendingImage)}
               className="inline-flex items-center gap-1.5 rounded-2xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer shrink-0"
             >
               <Send className="h-4 w-4" />
@@ -587,6 +865,94 @@ export const AIVoiceAssistant: React.FC<AIVoiceAssistantProps> = ({
           </form>
         )}
       </div>
+
+      {/* Live Camera Capture Modal */}
+      {cameraOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-slate-900 p-4 text-white shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold">
+                <Camera className="h-4 w-4 text-sky-400" />
+                تصوير صورة للمساعد الذكي
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseCamera}
+                className="rounded-lg p-1 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-black flex items-center justify-center">
+              {cameraStarting && (
+                <div className="absolute inset-0 flex items-center justify-center bg-black/60 z-10 text-xs font-bold gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  جاري تشغيل الكاميرا...
+                </div>
+              )}
+              <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = cameraFacingMode === 'environment' ? 'user' : 'environment';
+                  setCameraFacingMode(next);
+                  void startLiveCamera(next);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700 cursor-pointer"
+              >
+                <SwitchCamera className="h-4 w-4" />
+                تبديل الكاميرا
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCloseCamera();
+                    nativeCameraInputRef.current?.click();
+                  }}
+                  className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700 cursor-pointer"
+                >
+                  اختيار ملف
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCaptureCameraFrame}
+                  disabled={cameraStarting}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#00A8E8] px-4 py-2 text-xs font-bold text-white hover:bg-[#0094CD] disabled:opacity-50 cursor-pointer"
+                >
+                  <Camera className="h-4 w-4" />
+                  التقاط الصورة
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Image Lightbox Modal */}
+      {zoomedImageUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setZoomedImageUrl(null)}
+        >
+          <div className="relative max-w-3xl max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setZoomedImageUrl(null)}
+              className="absolute -top-3 -left-3 rounded-full bg-white p-1.5 text-slate-900 shadow-lg hover:bg-slate-100 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <img
+              src={zoomedImageUrl}
+              alt="عرض الصورة بالحجم الكامل"
+              className="max-h-[85vh] max-w-full rounded-2xl border border-white/20 bg-white object-contain shadow-2xl"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

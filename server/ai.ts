@@ -630,6 +630,10 @@ async function executeSheikhTool(
       case 'delete_student': {
         const student = await resolveStudent(String(args.studentIdentifier || ''));
         if (!student) throw new Error('لم يتم العثور على الطالب المطلوب.');
+        await db.run('DELETE FROM absence_deduction_transactions WHERE student_id = ?', student.id);
+        await db.run('DELETE FROM user_sessions WHERE user_id = ?', student.id);
+        await db.run('DELETE FROM student_device_accounts WHERE student_id = ?', student.id);
+        await db.run('DELETE FROM account_impersonation_sessions WHERE student_id = ?', student.id);
         await db.run('DELETE FROM users WHERE id = ?', student.id);
         await logAudit({
           actorType: 'ai',
@@ -1448,7 +1452,8 @@ export async function synthesizeArabicSpeech(
 
 function buildAlternatingContents(
   history: AIChatHistoryItem[] | undefined,
-  prompt: string
+  prompt: string,
+  image?: { base64: string; mimeType: string } | null
 ): Content[] {
   const normalized: Content[] = [];
   if (Array.isArray(history)) {
@@ -1470,15 +1475,29 @@ function buildAlternatingContents(
       }
     }
   }
-  const cleanPrompt = prompt.trim();
+  const cleanPrompt = prompt.trim() || 'اقرأ هذه الصورة وساعدني فيما فيها.';
+  const finalUserParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+  if (image?.base64 && image?.mimeType) {
+    finalUserParts.push({
+      inlineData: {
+        mimeType: image.mimeType,
+        data: image.base64,
+      },
+    });
+  }
+  finalUserParts.push({ text: cleanPrompt });
+
   const last = normalized[normalized.length - 1];
   if (last && last.role === 'user') {
     const prevText = last.parts?.[0] && 'text' in last.parts[0] ? String(last.parts[0].text || '') : '';
-    if (prevText !== cleanPrompt) {
-      last.parts = [{ text: prevText ? `${prevText}\n${cleanPrompt}` : cleanPrompt }];
+    if (prevText !== cleanPrompt || image?.base64) {
+      const mergedText = prevText && prevText !== cleanPrompt ? `${prevText}\n${cleanPrompt}` : cleanPrompt;
+      last.parts = image?.base64
+        ? [{ inlineData: { mimeType: image.mimeType, data: image.base64 } }, { text: mergedText }]
+        : [{ text: mergedText }];
     }
   } else {
-    normalized.push({ role: 'user', parts: [{ text: cleanPrompt }] });
+    normalized.push({ role: 'user', parts: finalUserParts });
   }
   return normalized;
 }
@@ -1489,6 +1508,7 @@ export async function askQuranAssistant(params: {
   userId?: number | null;
   userLabel: string;
   history?: AIChatHistoryItem[];
+  image?: { base64: string; mimeType: string } | null;
 }): Promise<{ reply: string; model: string; actionsExecuted: ExecutedAIAction[] }> {
   const settings = await db.get<{
     academy_name: string;
@@ -1516,6 +1536,10 @@ export async function askQuranAssistant(params: {
     params.userRole === 'sheikh' || Boolean(settings.ai_allow_points_modification);
 
   const todayAcademy = getAcademyDateString();
+  const imageInstruction = params.image?.base64
+    ? 'أرفق المستخدم صورة مع رسالته؛ افحص محتواها بدقة (مثل صفحات المصحف الشريف أو التمارين أو الكتابة اليدوية أو لقطات الشاشة) واشرحها وأجب عن طلبه بالعربية الواضحة.'
+    : '';
+
   const permissionRules = canExecuteSheikhCommands
     ? [
         settings.ai_system_rules,
@@ -1524,12 +1548,18 @@ export async function askQuranAssistant(params: {
         'لديك صلاحية كاملة بأمر الشيخ لتنفيذ الأوامر الفعلية على إعدادات المنصة كلها والطلاب والمعلمين والحلقات والنقاط والحضور والأوراد (الماضي واللوح) والعطلات والإشعارات عبر الأدوات المتاحة.',
         'عندما يطلب منك الشيخ تعديل أي إعداد أو إدارة طالب أو معلم أو حضور أو نقاط أو ماضي/لوح: نفّذ الأداة فوراً ولا تكتفِ بالكلام، وإذا احتجت معرفة الأسماء أو المعرفات الحالية استدعِ get_platform_snapshot أولاً ثم نفّذ التعديل المطلوب، ثم أكّد للشيخ بإيجاز ووضوح ما تم تنفيذه فعلياً.',
         'تكلم دائماً باللغة العربية الفصحى المبسطة والواضحة والمناسبة للعرض النصي والصوتي.',
-      ].join('\n')
+        imageInstruction,
+      ]
+        .filter(Boolean)
+        .join('\n')
     : [
         settings.ai_system_rules,
         'ممنوع منعاً باتاً تعديل نقاط الطلاب أو تنفيذ أي عمليات إدارية على المنصة أو الطلاب أو المعلمين.',
         `أنت تخاطب الآن مستخدماً بصلاحية: ${params.userLabel}. أجب دائماً باللغة العربية الواضحة.`,
-      ].join('\n');
+        imageInstruction,
+      ]
+        .filter(Boolean)
+        .join('\n');
 
   const candidateModels = canExecuteSheikhCommands
     ? (['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const)
@@ -1537,7 +1567,7 @@ export async function askQuranAssistant(params: {
   let lastErr: unknown = null;
 
   for (const modelName of candidateModels) {
-    const contents = buildAlternatingContents(params.history, params.prompt);
+    const contents = buildAlternatingContents(params.history, params.prompt, params.image);
     const actionsExecuted: ExecutedAIAction[] = [];
 
     try {
