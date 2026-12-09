@@ -95,6 +95,7 @@ export interface PointsTransaction {
     | 'reward'
     | 'admin_adjustment'
     | 'reversal';
+  wallet_scope?: 'both' | 'rewards_only' | 'leaderboard_only';
   amount: number;
   attendance_date: string | null;
   reference_id: string | null;
@@ -107,6 +108,11 @@ export interface PointsTransaction {
 
 export interface PointsSummary {
   balance: number;
+  leaderboardBalance: number;
+  rewardsBalance: number;
+  pendingRewardsCost: number;
+  availableRewardsBalance: number;
+  spentOnRewards: number;
   memorizationPoints: number;
   repetitionDeductions: number;
   absenceDeductions: number;
@@ -185,6 +191,7 @@ export interface LeaderboardEntry {
   status: 'active' | 'suspended' | string;
   avatar_url: string | null;
   points_balance: number;
+  reward_points_balance?: number;
   memorization_points: number;
   rewards_points: number;
   deduction_points: number;

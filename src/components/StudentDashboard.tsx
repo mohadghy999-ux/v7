@@ -784,16 +784,24 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     </div>
                   </div>
 
-                  {/* Calm 6-Category Unified Points Ledger */}
+                  {/* Calm Dual-Wallet Points Ledger */}
                   <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.06)] border border-slate-100/80">
-                    <div className="flex items-center justify-between mb-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                       <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-                        تفصيل دفتر النقاط الموحد
+                        تفصيل دفتر النقاط (الليدر بورد والجوائز)
                       </h2>
-                      <span className="rounded-full bg-[#E1F4FD] px-3 py-1 font-mono-num text-xs font-bold text-[#0086BA]">
-                        الرصيد: {data.points.balance}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-amber-50 border border-amber-200/80 px-3 py-1 font-mono-num text-xs font-bold text-amber-800">
+                          نقاط الليدر بورد: {data.points.leaderboardBalance ?? data.points.balance}
+                        </span>
+                        <span className="rounded-full bg-emerald-50 border border-emerald-200/80 px-3 py-1 font-mono-num text-xs font-bold text-emerald-800">
+                          نقاط الجوائز: {data.points.rewardsBalance ?? data.points.balance}
+                        </span>
+                      </div>
                     </div>
+                    <p className="text-[11px] text-slate-500 mb-4">
+                      نقاط الحفظ والخصومات تُضاف وتُخصم من الرصيدين معاً، أما شراء الجوائز فيُخصم من نقاط الجوائز فقط ولا يؤثر على ترتيبك في الليدر بورد.
+                    </p>
                     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
                       <div className="rounded-2xl bg-[#F8FAFC] p-3.5">
                         <div className="text-[11px] font-semibold text-slate-500">نقاط الحفظ</div>
@@ -820,9 +828,9 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                         </div>
                       </div>
                       <div className="rounded-2xl bg-[#F8FAFC] p-3.5">
-                        <div className="text-[11px] font-semibold text-slate-500">تعديلات إدارية</div>
-                        <div className="mt-1 font-mono-num text-lg font-extrabold text-slate-800">
-                          {data.points.adminAdjustments}
+                        <div className="text-[11px] font-semibold text-slate-500">مشتريات الجوائز</div>
+                        <div className="mt-1 font-mono-num text-lg font-extrabold text-violet-700">
+                          {data.points.spentOnRewards > 0 ? `-${data.points.spentOnRewards}` : 0}
                         </div>
                       </div>
                       <div className="rounded-2xl bg-[#F8FAFC] p-3.5">
@@ -994,10 +1002,15 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               {activeTab === 'points' && (
                 <div className="space-y-6">
                   <div className="rounded-xl border border-slate-200 bg-white p-6">
-                    <div className="flex items-center justify-between mb-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                       <h2 className="text-base font-bold text-slate-900">سجل معاملات النقاط</h2>
-                      <div className="font-mono-num text-sm font-bold text-emerald-900">
-                        الرصيد الحالي: {data.points.balance} نقطة
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-amber-50 border border-amber-200 px-3 py-1 font-mono-num text-xs font-bold text-amber-900">
+                          نقاط الليدر بورد: {data.points.leaderboardBalance ?? data.points.balance} نقطة
+                        </span>
+                        <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 font-mono-num text-xs font-bold text-emerald-900">
+                          نقاط الجوائز: {data.points.rewardsBalance ?? data.points.balance} نقطة
+                        </span>
                       </div>
                     </div>
                     {data.points.transactions.length === 0 ? (
@@ -1008,6 +1021,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                           <thead className="border-b border-slate-200 text-xs text-slate-500">
                             <tr>
                               <th className="py-2.5 px-3">النوع</th>
+                              <th className="py-2.5 px-3">الرصيد المتأثر</th>
                               <th className="py-2.5 px-3">القيمة</th>
                               <th className="py-2.5 px-3">البيان والسبب</th>
                               <th className="py-2.5 px-3">تاريخ الحضور</th>
@@ -1016,27 +1030,45 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {data.points.transactions.map((tx) => (
-                              <tr key={tx.id}>
-                                <td className="py-2.5 px-3 text-xs font-medium">
-                                  {CATEGORY_LABELS[tx.category] || tx.category}
-                                </td>
-                                <td
-                                  className={`py-2.5 px-3 font-mono-num font-bold ${
-                                    tx.amount >= 0 ? 'text-emerald-700' : 'text-red-700'
-                                  }`}
-                                  dir="ltr"
-                                >
-                                  {tx.amount > 0 ? `+${tx.amount}` : tx.amount}
-                                </td>
-                                <td className="py-2.5 px-3 text-xs text-slate-700">{tx.reason}</td>
-                                <td className="py-2.5 px-3 font-mono-num text-xs">{tx.attendance_date || '—'}</td>
-                                <td className="py-2.5 px-3 text-xs text-slate-500">{tx.created_by_label}</td>
-                                <td className="py-2.5 px-3 text-xs text-slate-500">
-                                  {formatArabicDateTime(tx.created_at)}
-                                </td>
-                              </tr>
-                            ))}
+                            {data.points.transactions.map((tx) => {
+                              const scope = tx.wallet_scope || 'both';
+                              return (
+                                <tr key={tx.id}>
+                                  <td className="py-2.5 px-3 text-xs font-medium">
+                                    {CATEGORY_LABELS[tx.category] || tx.category}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-[11px] font-bold whitespace-nowrap">
+                                    {scope === 'rewards_only' ? (
+                                      <span className="rounded-md bg-violet-50 px-2 py-0.5 text-violet-800">
+                                        نقاط الجوائز فقط
+                                      </span>
+                                    ) : scope === 'leaderboard_only' ? (
+                                      <span className="rounded-md bg-amber-50 px-2 py-0.5 text-amber-800">
+                                        الليدر بورد فقط
+                                      </span>
+                                    ) : (
+                                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-700">
+                                        الليدر بورد + الجوائز
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td
+                                    className={`py-2.5 px-3 font-mono-num font-bold ${
+                                      tx.amount >= 0 ? 'text-emerald-700' : 'text-red-700'
+                                    }`}
+                                    dir="ltr"
+                                  >
+                                    {tx.amount > 0 ? `+${tx.amount}` : tx.amount}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-xs text-slate-700">{tx.reason}</td>
+                                  <td className="py-2.5 px-3 font-mono-num text-xs">{tx.attendance_date || '—'}</td>
+                                  <td className="py-2.5 px-3 text-xs text-slate-500">{tx.created_by_label}</td>
+                                  <td className="py-2.5 px-3 text-xs text-slate-500">
+                                    {formatArabicDateTime(tx.created_at)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -1088,11 +1120,25 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
               {activeTab === 'rewards' && (
                 <div className="space-y-6">
                   <div className="rounded-xl border border-slate-200 bg-white p-6">
-                    <div className="flex items-center justify-between mb-4">
-                      <h2 className="text-base font-bold text-slate-900">كتالوج المكافآت</h2>
-                      <span className="font-mono-num text-sm font-bold text-emerald-900">
-                        رصيدك المتاح: {data.points.balance} نقطة
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                      <h2 className="text-base font-bold text-slate-900">كتالوج المكافآت والجوائز</h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 font-mono-num text-xs font-bold text-emerald-900">
+                          نقاط الجوائز: {data.points.rewardsBalance ?? data.points.balance} نقطة
+                        </span>
+                        <span className="rounded-full bg-amber-50 border border-amber-200 px-3 py-1 font-mono-num text-xs font-bold text-amber-900">
+                          نقاط الليدر بورد: {data.points.leaderboardBalance ?? data.points.balance} نقطة
+                        </span>
+                      </div>
+                    </div>
+                    <div className="mb-4 rounded-xl bg-sky-50/80 border border-sky-100 px-3.5 py-2 text-xs text-sky-900">
+                      شراء أي جائزة يُخصم من <strong>نقاط الجوائز فقط</strong> — ترتيبك في لوحة الشرف (الليدر بورد) محفوظ ولا يتأثر إطلاقاً.
+                      {data.points.pendingRewardsCost > 0 && (
+                        <span className="block mt-1 font-semibold text-amber-800">
+                          لديك طلبات قيد المراجعة تحجز {data.points.pendingRewardsCost} نقطة · المتاح لطلب جديد:{' '}
+                          <span className="font-mono-num">{data.points.availableRewardsBalance}</span> نقطة.
+                        </span>
+                      )}
                     </div>
                     {data.rewards.length === 0 ? (
                       <div className="rounded-2xl bg-[#F8FAFC] p-8 text-center text-sm text-slate-500">
@@ -1100,34 +1146,37 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                        {data.rewards.map((rw) => (
-                          <div key={rw.id} className="rounded-2xl border border-slate-100 bg-[#F8FAFC] p-4 flex flex-col justify-between gap-3">
-                            <div>
-                              {rw.image_url && (
-                                <img
-                                  src={rw.image_url}
-                                  alt={rw.title}
-                                  className="mb-3 h-40 w-full rounded-xl object-cover bg-white border border-slate-100"
-                                />
-                              )}
-                              <div className="font-bold text-slate-900">{rw.title}</div>
-                              <p className="mt-1 text-xs text-slate-600">{rw.description}</p>
+                        {data.rewards.map((rw) => {
+                          const spendable = data.points.availableRewardsBalance ?? data.points.rewardsBalance ?? data.points.balance;
+                          return (
+                            <div key={rw.id} className="rounded-2xl border border-slate-100 bg-[#F8FAFC] p-4 flex flex-col justify-between gap-3">
+                              <div>
+                                {rw.image_url && (
+                                  <img
+                                    src={rw.image_url}
+                                    alt={rw.title}
+                                    className="mb-3 h-40 w-full rounded-xl object-cover bg-white border border-slate-100"
+                                  />
+                                )}
+                                <div className="font-bold text-slate-900">{rw.title}</div>
+                                <p className="mt-1 text-xs text-slate-600">{rw.description}</p>
+                              </div>
+                              <div className="mt-2 flex items-center justify-between border-t border-slate-200/70 pt-3">
+                                <span className="font-mono-num text-sm font-bold text-amber-700">
+                                  {rw.points_cost} نقطة · المتاح: {rw.stock}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={spendable < rw.points_cost || rw.stock <= 0}
+                                  onClick={() => handleRequestReward(rw.id)}
+                                  className="rounded-lg bg-[#00A8E8] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0094CD] disabled:opacity-40 cursor-pointer"
+                                >
+                                  طلب المكافأة
+                                </button>
+                              </div>
                             </div>
-                            <div className="mt-2 flex items-center justify-between border-t border-slate-200/70 pt-3">
-                              <span className="font-mono-num text-sm font-bold text-amber-700">
-                                {rw.points_cost} نقطة · المتاح: {rw.stock}
-                              </span>
-                              <button
-                                type="button"
-                                disabled={data.points.balance < rw.points_cost || rw.stock <= 0}
-                                onClick={() => handleRequestReward(rw.id)}
-                                className="rounded-lg bg-[#00A8E8] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#0094CD] disabled:opacity-40 cursor-pointer"
-                              >
-                                طلب المكافأة
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1324,11 +1373,21 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                 <div className="flex items-center justify-between rounded-2xl bg-[#F8FAFC] p-3">
                   <div>
                     <div className="font-mono-num text-sm font-extrabold text-amber-600">
-                      {data.points.balance}
+                      {data.points.leaderboardBalance ?? data.points.balance}
                     </div>
-                    <div className="text-[11px] font-semibold text-slate-500">الرصيد</div>
+                    <div className="text-[11px] font-semibold text-slate-500">نقاط الليدر بورد</div>
                   </div>
-                  <Award className="h-5 w-5 text-amber-500" />
+                  <Trophy className="h-5 w-5 text-amber-500" />
+                </div>
+
+                <div className="flex items-center justify-between rounded-2xl bg-[#F8FAFC] p-3">
+                  <div>
+                    <div className="font-mono-num text-sm font-extrabold text-emerald-600">
+                      {data.points.rewardsBalance ?? data.points.balance}
+                    </div>
+                    <div className="text-[11px] font-semibold text-slate-500">نقاط الجوائز</div>
+                  </div>
+                  <Gift className="h-5 w-5 text-emerald-500" />
                 </div>
 
                 <div className="flex items-center justify-between rounded-2xl bg-[#F8FAFC] p-3">
@@ -1349,16 +1408,6 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     <div className="text-[11px] font-semibold text-slate-500">أيام حضور</div>
                   </div>
                   <Flame className="h-5 w-5 text-orange-500" />
-                </div>
-
-                <div className="flex items-center justify-between rounded-2xl bg-[#F8FAFC] p-3">
-                  <div>
-                    <div className="font-mono-num text-sm font-extrabold text-violet-600">
-                      +{data.points.rewards}
-                    </div>
-                    <div className="text-[11px] font-semibold text-slate-500">مكافآت</div>
-                  </div>
-                  <Zap className="h-5 w-5 text-violet-500" />
                 </div>
               </div>
 

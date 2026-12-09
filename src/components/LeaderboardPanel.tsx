@@ -226,7 +226,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
                 لوحة الشرف وترتيب طلاب المنصة
               </h1>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                <span>جميع الطلاب مرتبين تلقائياً حسب إجمالي النقاط</span>
+                <span>جميع الطلاب مرتبين تلقائياً حسب نقاط الليدر بورد (لا تنقص عند شراء الجوائز)</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono-num">
                   إجمالي الطلاب: {payload?.summary.totalStudents ?? 0}
@@ -279,7 +279,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
               <div className="font-mono-num text-xl font-extrabold text-[#0086BA]">
                 {currentStudent.entry.points_balance} نقطة
               </div>
-              <div className="text-[11px] font-semibold text-slate-500">رصيدك الحالي</div>
+              <div className="text-[11px] font-semibold text-slate-500">نقاط الليدر بورد</div>
             </div>
           </div>
         )}
@@ -427,7 +427,7 @@ export const LeaderboardPanel: React.FC<LeaderboardPanelProps> = ({
                   <th className="py-3 px-3 whitespace-nowrap">نقاط الحفظ</th>
                   <th className="py-3 px-3 whitespace-nowrap">المكافآت</th>
                   <th className="py-3 px-3 whitespace-nowrap">أيام الحضور</th>
-                  <th className="py-3 px-3 whitespace-nowrap">إجمالي النقاط</th>
+                  <th className="py-3 px-3 whitespace-nowrap">نقاط الليدر بورد</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">

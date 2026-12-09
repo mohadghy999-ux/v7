@@ -148,6 +148,7 @@ interface AdminOverviewData {
     group_name: string | null;
     must_attend: number;
     points_balance: number;
+    reward_points_balance?: number;
     telegram_chat_id?: string | null;
     telegram_username?: string | null;
     telegram_linked_at?: string | null;
@@ -359,6 +360,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     studentId: '',
     amount: '25',
     category: 'reward',
+    walletScope: 'both' as 'both' | 'rewards_only' | 'leaderboard_only',
     reason: '',
   });
   const [selectedStudentPoints, setSelectedStudentPoints] = useState<PointsSummary | null>(null);
@@ -1969,7 +1971,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <tr>
                               <th className="py-2.5 px-3">الطالب (اضغط للدخول والتسميع)</th>
                               <th className="py-2.5 px-3">الختم / الحلقة</th>
-                              <th className="py-2.5 px-3">الرصيد</th>
+                              <th className="py-2.5 px-3">النقاط (ليدر بورد / جوائز)</th>
                               <th className="py-2.5 px-3">حضور اليوم ({data.stats.todayCairo})</th>
                               <th className="py-2.5 px-3">التسميع وإجراءات</th>
                             </tr>
@@ -2096,8 +2098,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                       </span>
                                       <div className="mt-1 text-slate-500">{st.group_name || 'بدون حلقة'}</div>
                                     </td>
-                                    <td className="py-3 px-3 font-mono-num font-extrabold text-emerald-800">
-                                      {st.points_balance}
+                                    <td className="py-3 px-3 font-mono-num text-xs">
+                                      <div className="font-extrabold text-amber-700">
+                                        ليدر بورد: {st.points_balance}
+                                      </div>
+                                      <div className="mt-0.5 font-bold text-emerald-700">
+                                        جوائز: {st.reward_points_balance ?? st.points_balance}
+                                      </div>
                                     </td>
                                     <td className="py-3 px-3" onClick={(e) => e.stopPropagation()}>
                                       <div className="flex flex-wrap items-center gap-1.5">
@@ -2608,11 +2615,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <option value="">اختر الطالب...</option>
                         {data.students.map((st) => (
                           <option key={st.id} value={st.id}>
-                            {st.full_name} ({st.student_code}) — الرصيد: {st.points_balance}
+                            {st.full_name} ({st.student_code}) — ليدر بورد: {st.points_balance} · جوائز: {st.reward_points_balance ?? st.points_balance}
                           </option>
                         ))}
                       </select>
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         <input
                           type="number"
                           required
@@ -2630,6 +2637,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <option value="admin_adjustment">تعديل إداري</option>
                           <option value="memorization">نقاط حفظ</option>
                           <option value="repetition_deduction">خصم تكرار</option>
+                        </select>
+                        <select
+                          value={ptsForm.walletScope}
+                          onChange={(e) =>
+                            setPtsForm({
+                              ...ptsForm,
+                              walletScope: e.target.value as 'both' | 'rewards_only' | 'leaderboard_only',
+                            })
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                        >
+                          <option value="both">الليدر بورد والجوائز معاً (الافتراضي)</option>
+                          <option value="rewards_only">نقاط الجوائز فقط</option>
+                          <option value="leaderboard_only">نقاط الليدر بورد فقط</option>
                         </select>
                       </div>
                       <input
@@ -2653,9 +2674,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <h2 className="text-base font-bold text-slate-900 mb-3">كشف رصيد الطالب المحدد</h2>
                       {selectedStudentPoints ? (
                         <div className="space-y-3 text-xs">
-                          <div className="grid grid-cols-3 gap-2">
+                          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                            <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2">
+                              الليدر بورد: <strong className="font-mono-num text-amber-800">{selectedStudentPoints.leaderboardBalance ?? selectedStudentPoints.balance}</strong>
+                            </div>
+                            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2">
+                              نقاط الجوائز: <strong className="font-mono-num text-emerald-800">{selectedStudentPoints.rewardsBalance ?? selectedStudentPoints.balance}</strong>
+                            </div>
                             <div className="rounded-lg border border-slate-200 p-2">
-                              الرصيد: <strong className="font-mono-num">{selectedStudentPoints.balance}</strong>
+                              مشتريات الجوائز: <strong className="font-mono-num text-violet-700">{selectedStudentPoints.spentOnRewards > 0 ? `-${selectedStudentPoints.spentOnRewards}` : 0}</strong>
                             </div>
                             <div className="rounded-lg border border-slate-200 p-2">
                               حفظ: <strong className="font-mono-num">+{selectedStudentPoints.memorizationPoints}</strong>
@@ -2666,18 +2693,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <div className="rounded-lg border border-slate-200 p-2">
                               غياب: <strong className="font-mono-num">{selectedStudentPoints.absenceDeductions}</strong>
                             </div>
-                            <div className="rounded-lg border border-slate-200 p-2">
-                              مكافآت: <strong className="font-mono-num">+{selectedStudentPoints.rewards}</strong>
-                            </div>
-                            <div className="rounded-lg border border-slate-200 p-2">
-                              عكسي: <strong className="font-mono-num">+{selectedStudentPoints.reversals}</strong>
-                            </div>
                           </div>
                           <div className="max-h-36 overflow-y-auto divide-y divide-slate-100">
                             {selectedStudentPoints.transactions.map((t) => (
-                              <div key={t.id} className="py-1.5 flex justify-between">
-                                <span>{t.reason}</span>
-                                <span className={`font-mono-num font-bold ${t.amount >= 0 ? 'text-emerald-700' : 'text-red-700'}`} dir="ltr">
+                              <div key={t.id} className="py-1.5 flex items-center justify-between gap-2">
+                                <span className="truncate">
+                                  {t.reason}
+                                  {t.wallet_scope === 'rewards_only' && (
+                                    <span className="mr-1.5 rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-700">
+                                      جوائز فقط
+                                    </span>
+                                  )}
+                                </span>
+                                <span className={`font-mono-num font-bold shrink-0 ${t.amount >= 0 ? 'text-emerald-700' : 'text-red-700'}`} dir="ltr">
                                   {t.amount > 0 ? `+${t.amount}` : t.amount}
                                 </span>
                               </div>
@@ -2793,7 +2821,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </form>
 
                     <div className="rounded-3xl border border-slate-100 bg-white p-6 shadow-[0_8px_30px_-10px_rgba(15,23,42,0.05)]">
-                      <h2 className="text-base font-extrabold text-slate-900 mb-3">طلبات استبدال الجوائز</h2>
+                      <h2 className="text-base font-extrabold text-slate-900 mb-1">طلبات استبدال الجوائز</h2>
+                      <p className="text-[11px] text-slate-500 mb-3">
+                        اعتماد أي جائزة يخصم تكلفتها من نقاط الجوائز لدى الطالب فقط دون التأثير على نقاط الليدر بورد.
+                      </p>
                       {data.rewardRequests.length === 0 ? (
                         <div className="rounded-2xl bg-[#F8FAFC] p-6 text-center text-sm text-slate-500">
                           لا توجد طلبات استبدال من الطلاب حالياً.
@@ -3601,8 +3632,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </span>
                 </div>
                 <div className="mt-1 text-xs text-slate-500">
-                  الكود: <span className="font-mono-num">{selectedWirdStudent.student_code}</span> · الرصيد:{' '}
-                  <strong className="font-mono-num text-emerald-700">{selectedWirdStudent.points_balance} نقطة</strong>
+                  الكود: <span className="font-mono-num">{selectedWirdStudent.student_code}</span> · نقاط الليدر بورد:{' '}
+                  <strong className="font-mono-num text-amber-700">{selectedWirdStudent.points_balance} نقطة</strong> · نقاط الجوائز:{' '}
+                  <strong className="font-mono-num text-emerald-700">{selectedWirdStudent.reward_points_balance ?? selectedWirdStudent.points_balance} نقطة</strong>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">

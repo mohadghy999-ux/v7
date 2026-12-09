@@ -276,6 +276,7 @@ const SHEIKH_TOOL_DECLARATIONS: FunctionDeclaration[] = [
         amount: { type: Type.INTEGER, description: 'عدد النقاط (موجب للإضافة، سالب للخصم)' },
         reason: { type: Type.STRING, description: 'سبب التعديل' },
         category: { type: Type.STRING, description: 'reward أو admin_adjustment أو memorization أو repetition_deduction' },
+        walletScope: { type: Type.STRING, description: 'both (الافتراضي: الليدر بورد والجوائز) أو rewards_only (الجوائز فقط) أو leaderboard_only (الليدر بورد فقط)' },
       },
       required: ['studentIdentifier', 'amount', 'reason'],
     },
@@ -432,7 +433,8 @@ async function executeSheikhTool(
         const students = await db.all(
           `SELECT u.id, u.student_code, u.full_name, u.phone, u.username, u.status, u.is_khatem, u.group_id, u.must_attend,
                   g.name as group_name,
-                  COALESCE((SELECT SUM(amount) FROM points_transactions pt WHERE pt.student_id = u.id), 0) as points_balance,
+                  COALESCE((SELECT SUM(CASE WHEN COALESCE(pt.wallet_scope, 'both') IN ('both', 'leaderboard_only') THEN pt.amount ELSE 0 END) FROM points_transactions pt WHERE pt.student_id = u.id), 0) as points_balance,
+                  COALESCE((SELECT SUM(CASE WHEN COALESCE(pt.wallet_scope, 'both') IN ('both', 'rewards_only') THEN pt.amount ELSE 0 END) FROM points_transactions pt WHERE pt.student_id = u.id), 0) as reward_points_balance,
                   (SELECT status FROM attendance_records ar WHERE ar.student_id = u.id AND ar.attendance_date = ? LIMIT 1) as today_attendance
            FROM users u
            LEFT JOIN groups g ON g.id = u.group_id
@@ -652,14 +654,17 @@ async function executeSheikhTool(
         if (!Number.isInteger(amount) || amount === 0) throw new Error('قيمة النقاط يجب أن تكون رقماً صحيحاً غير صفري.');
         const allowedCats = ['reward', 'admin_adjustment', 'memorization', 'repetition_deduction'];
         const cat = allowedCats.includes(String(args.category)) ? String(args.category) : 'admin_adjustment';
+        const allowedScopes = ['both', 'rewards_only', 'leaderboard_only'];
+        const scope = allowedScopes.includes(String(args.walletScope)) ? String(args.walletScope) : 'both';
 
         await db.run(
           `INSERT INTO points_transactions (
-            student_id, category, amount, attendance_date, reference_id, reason,
+            student_id, category, wallet_scope, amount, attendance_date, reference_id, reason,
             created_by_role, created_by_id, created_by_label, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'sheikh', ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'sheikh', ?, ?, ?)`,
           student.id,
           cat,
+          scope,
           amount,
           todayAcademy,
           `ai:${student.id}:${Date.now()}:${crypto.randomInt(1000, 9999)}`,

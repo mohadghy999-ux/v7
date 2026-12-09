@@ -5,6 +5,11 @@ import { roundToOneDecimal } from './wirdScoring.ts';
 
 export interface PointsSummary {
   balance: number;
+  leaderboardBalance: number;
+  rewardsBalance: number;
+  pendingRewardsCost: number;
+  availableRewardsBalance: number;
+  spentOnRewards: number;
   memorizationPoints: number;
   repetitionDeductions: number;
   absenceDeductions: number;
@@ -15,6 +20,7 @@ export interface PointsSummary {
     id: number;
     student_id: number;
     category: string;
+    wallet_scope: 'both' | 'rewards_only' | 'leaderboard_only';
     amount: number;
     attendance_date: string | null;
     reference_id: string | null;
@@ -27,20 +33,34 @@ export interface PointsSummary {
 }
 
 export async function getStudentPointsSummary(studentId: number): Promise<PointsSummary> {
-  const agg = (await db.get<Omit<PointsSummary, 'transactions'>>(
+  const agg = (await db.get<{
+    leaderboardBalance: number;
+    rewardsBalance: number;
+    spentOnRewards: number;
+    memorizationPoints: number;
+    repetitionDeductions: number;
+    absenceDeductions: number;
+    rewards: number;
+    adminAdjustments: number;
+    reversals: number;
+  }>(
     `SELECT
-      COALESCE(SUM(amount), 0) AS "balance",
+      COALESCE(SUM(CASE WHEN COALESCE(wallet_scope, 'both') IN ('both', 'leaderboard_only') THEN amount ELSE 0 END), 0) AS "leaderboardBalance",
+      COALESCE(SUM(CASE WHEN COALESCE(wallet_scope, 'both') IN ('both', 'rewards_only') THEN amount ELSE 0 END), 0) AS "rewardsBalance",
+      COALESCE(SUM(CASE WHEN COALESCE(wallet_scope, 'both') = 'rewards_only' AND amount < 0 THEN ABS(amount) ELSE 0 END), 0) AS "spentOnRewards",
       COALESCE(SUM(CASE WHEN category = 'memorization' THEN amount ELSE 0 END), 0) AS "memorizationPoints",
       COALESCE(SUM(CASE WHEN category = 'repetition_deduction' THEN amount ELSE 0 END), 0) AS "repetitionDeductions",
       COALESCE(SUM(CASE WHEN category = 'absence_deduction' THEN amount ELSE 0 END), 0) AS "absenceDeductions",
       COALESCE(SUM(CASE WHEN category = 'reward' THEN amount ELSE 0 END), 0) AS "rewards",
-      COALESCE(SUM(CASE WHEN category = 'admin_adjustment' THEN amount ELSE 0 END), 0) AS "adminAdjustments",
+      COALESCE(SUM(CASE WHEN category = 'admin_adjustment' AND COALESCE(wallet_scope, 'both') != 'rewards_only' THEN amount ELSE 0 END), 0) AS "adminAdjustments",
       COALESCE(SUM(CASE WHEN category = 'reversal' THEN amount ELSE 0 END), 0) AS "reversals"
     FROM points_transactions
     WHERE student_id = ?`,
     studentId
   )) || {
-    balance: 0,
+    leaderboardBalance: 0,
+    rewardsBalance: 0,
+    spentOnRewards: 0,
     memorizationPoints: 0,
     repetitionDeductions: 0,
     absenceDeductions: 0,
@@ -49,8 +69,15 @@ export async function getStudentPointsSummary(studentId: number): Promise<Points
     reversals: 0,
   };
 
+  const pendingRow = await db.get<{ pendingCost: number }>(
+    `SELECT COALESCE(SUM(points_cost), 0) AS "pendingCost"
+     FROM reward_requests
+     WHERE student_id = ? AND status = 'pending'`,
+    studentId
+  );
+
   const transactions = await db.all<PointsSummary['transactions'][number]>(
-    `SELECT id, student_id, category, amount, attendance_date, reference_id, reason,
+    `SELECT id, student_id, category, COALESCE(wallet_scope, 'both') AS wallet_scope, amount, attendance_date, reference_id, reason,
             created_by_role, created_by_label, reversed_transaction_id, created_at
      FROM points_transactions
      WHERE student_id = ?
@@ -58,8 +85,18 @@ export async function getStudentPointsSummary(studentId: number): Promise<Points
     studentId
   );
 
+  const leaderboardBalance = roundToOneDecimal(Number(agg.leaderboardBalance || 0));
+  const rewardsBalance = roundToOneDecimal(Number(agg.rewardsBalance || 0));
+  const pendingRewardsCost = roundToOneDecimal(Number(pendingRow?.pendingCost || 0));
+  const availableRewardsBalance = roundToOneDecimal(rewardsBalance - pendingRewardsCost);
+
   return {
-    balance: roundToOneDecimal(Number(agg.balance || 0)),
+    balance: leaderboardBalance,
+    leaderboardBalance,
+    rewardsBalance,
+    pendingRewardsCost,
+    availableRewardsBalance,
+    spentOnRewards: roundToOneDecimal(Number(agg.spentOnRewards || 0)),
     memorizationPoints: roundToOneDecimal(Number(agg.memorizationPoints || 0)),
     repetitionDeductions: roundToOneDecimal(Number(agg.repetitionDeductions || 0)),
     absenceDeductions: roundToOneDecimal(Number(agg.absenceDeductions || 0)),
@@ -68,6 +105,7 @@ export async function getStudentPointsSummary(studentId: number): Promise<Points
     reversals: roundToOneDecimal(Number(agg.reversals || 0)),
     transactions: transactions.map((t) => ({
       ...t,
+      wallet_scope: (t.wallet_scope || 'both') as 'both' | 'rewards_only' | 'leaderboard_only',
       amount: roundToOneDecimal(Number(t.amount || 0)),
     })),
   };

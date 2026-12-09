@@ -281,6 +281,7 @@ function formatWeeklyStudentReportMessage(params: {
   startDate: string;
   endDate: string;
   balance: number;
+  rewardsBalance: number;
   weeklyGained: number;
   weeklyDeducted: number;
   attRows: Array<{ status: string; is_late?: number }>;
@@ -298,7 +299,7 @@ function formatWeeklyStudentReportMessage(params: {
     target_date: string;
   }>;
 }): string {
-  const { student, startDate, endDate, balance, weeklyGained, weeklyDeducted, attRows, memRows, weeklyWirds } = params;
+  const { student, startDate, endDate, balance, rewardsBalance, weeklyGained, weeklyDeducted, attRows, memRows, weeklyWirds } = params;
   const presentDays = attRows.filter((a) => a.status === 'present').length;
   const lateDays = attRows.filter((a) => a.status === 'present' && Number(a.is_late || 0) === 1).length;
   const absentDays = attRows.filter((a) => a.status === 'absent').length;
@@ -337,7 +338,8 @@ function formatWeeklyStudentReportMessage(params: {
     `• غياب بعذر: ${excusedDays}`,
     ``,
     `⭐ *رصيد النقاط والتحفيز:*`,
-    `• الرصيد الإجمالي الحالي: *${balance} نقطة*`,
+    `• نقاط الليدر بورد (الترتيب): *${balance} نقطة*`,
+    `• نقاط الجوائز المتاحة للشراء: *${rewardsBalance} نقطة*`,
     `• النقاط المكتسبة هذا الأسبوع: +${weeklyGained} نقطة`,
     `• الخصومات هذا الأسبوع: ${weeklyDeducted} نقطة`,
     ``,
@@ -403,14 +405,17 @@ export async function buildWeeklyStudentReport(studentId: number): Promise<{
   const endDate = getCairoDateString();
   const startDate = getDateDaysAgoCairo(6);
 
-  const balanceRow = await db.get<{ balance: number }>(
-    `SELECT COALESCE(SUM(amount), 0) as balance FROM points_transactions WHERE student_id = ?`,
+  const balanceRow = await db.get<{ leaderboard_balance: number; rewards_balance: number }>(
+    `SELECT
+       COALESCE(SUM(CASE WHEN COALESCE(wallet_scope, 'both') IN ('both', 'leaderboard_only') THEN amount ELSE 0 END), 0) as leaderboard_balance,
+       COALESCE(SUM(CASE WHEN COALESCE(wallet_scope, 'both') IN ('both', 'rewards_only') THEN amount ELSE 0 END), 0) as rewards_balance
+     FROM points_transactions WHERE student_id = ?`,
     studentId
   );
   const weeklyPtsRow = await db.get<{ gained: number; deducted: number }>(
     `SELECT
        COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0) as gained,
-       COALESCE(SUM(CASE WHEN amount < 0 THEN ABS(amount) ELSE 0 END), 0) as deducted
+       COALESCE(SUM(CASE WHEN amount < 0 AND COALESCE(wallet_scope, 'both') != 'rewards_only' THEN ABS(amount) ELSE 0 END), 0) as deducted
      FROM points_transactions
      WHERE student_id = ? AND substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?`,
     studentId,
@@ -461,7 +466,8 @@ export async function buildWeeklyStudentReport(studentId: number): Promise<{
     student,
     startDate,
     endDate,
-    balance: roundToOneDecimal(Number(balanceRow?.balance || 0)),
+    balance: roundToOneDecimal(Number(balanceRow?.leaderboard_balance || 0)),
+    rewardsBalance: roundToOneDecimal(Number(balanceRow?.rewards_balance || 0)),
     weeklyGained: roundToOneDecimal(Number(weeklyPtsRow?.gained || 0)),
     weeklyDeducted: roundToOneDecimal(Number(weeklyPtsRow?.deducted || 0)),
     attRows,
@@ -514,23 +520,29 @@ export async function buildAllWeeklyStudentReportsMap(onlyStudentId?: number): P
       );
 
   const [balanceRows, weeklyPtsRows, attRowsAll, memRowsAll, wirdRowsAll] = await Promise.all([
-    db.all<{ student_id: number; balance: number }>(
+    db.all<{ student_id: number; leaderboard_balance: number; rewards_balance: number }>(
       onlyStudentId
-        ? `SELECT student_id, COALESCE(SUM(amount), 0) as balance FROM points_transactions WHERE student_id = ? GROUP BY student_id`
-        : `SELECT student_id, COALESCE(SUM(amount), 0) as balance FROM points_transactions GROUP BY student_id`,
+        ? `SELECT student_id,
+             COALESCE(SUM(CASE WHEN COALESCE(wallet_scope, 'both') IN ('both', 'leaderboard_only') THEN amount ELSE 0 END), 0) as leaderboard_balance,
+             COALESCE(SUM(CASE WHEN COALESCE(wallet_scope, 'both') IN ('both', 'rewards_only') THEN amount ELSE 0 END), 0) as rewards_balance
+           FROM points_transactions WHERE student_id = ? GROUP BY student_id`
+        : `SELECT student_id,
+             COALESCE(SUM(CASE WHEN COALESCE(wallet_scope, 'both') IN ('both', 'leaderboard_only') THEN amount ELSE 0 END), 0) as leaderboard_balance,
+             COALESCE(SUM(CASE WHEN COALESCE(wallet_scope, 'both') IN ('both', 'rewards_only') THEN amount ELSE 0 END), 0) as rewards_balance
+           FROM points_transactions GROUP BY student_id`,
       ...(onlyStudentId ? [onlyStudentId] : [])
     ),
     db.all<{ student_id: number; gained: number; deducted: number }>(
       onlyStudentId
         ? `SELECT student_id,
              COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0) as gained,
-             COALESCE(SUM(CASE WHEN amount < 0 THEN ABS(amount) ELSE 0 END), 0) as deducted
+             COALESCE(SUM(CASE WHEN amount < 0 AND COALESCE(wallet_scope, 'both') != 'rewards_only' THEN ABS(amount) ELSE 0 END), 0) as deducted
            FROM points_transactions
            WHERE student_id = ? AND substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?
            GROUP BY student_id`
         : `SELECT student_id,
              COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0) as gained,
-             COALESCE(SUM(CASE WHEN amount < 0 THEN ABS(amount) ELSE 0 END), 0) as deducted
+             COALESCE(SUM(CASE WHEN amount < 0 AND COALESCE(wallet_scope, 'both') != 'rewards_only' THEN ABS(amount) ELSE 0 END), 0) as deducted
            FROM points_transactions
            WHERE substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?
            GROUP BY student_id`,
@@ -581,7 +593,15 @@ export async function buildAllWeeklyStudentReportsMap(onlyStudentId?: number): P
     ),
   ]);
 
-  const balanceMap = new Map<number, number>(balanceRows.map((r) => [r.student_id, Number(r.balance || 0)]));
+  const balanceMap = new Map<number, { leaderboard: number; rewards: number }>(
+    balanceRows.map((r) => [
+      r.student_id,
+      {
+        leaderboard: Number(r.leaderboard_balance || 0),
+        rewards: Number(r.rewards_balance || 0),
+      },
+    ])
+  );
   const weeklyPtsMap = new Map<number, { gained: number; deducted: number }>(
     weeklyPtsRows.map((r) => [
       r.student_id,
@@ -610,11 +630,13 @@ export async function buildAllWeeklyStudentReportsMap(onlyStudentId?: number): P
   const reportsByStudentId: Record<number, BuiltStudentReport> = {};
   for (const st of students) {
     const pts = weeklyPtsMap.get(st.id) || { gained: 0, deducted: 0 };
+    const bal = balanceMap.get(st.id) || { leaderboard: 0, rewards: 0 };
     const message = formatWeeklyStudentReportMessage({
       student: st,
       startDate,
       endDate,
-      balance: roundToOneDecimal(balanceMap.get(st.id) || 0),
+      balance: roundToOneDecimal(bal.leaderboard),
+      rewardsBalance: roundToOneDecimal(bal.rewards),
       weeklyGained: roundToOneDecimal(pts.gained),
       weeklyDeducted: roundToOneDecimal(pts.deducted),
       attRows: attByStudent.get(st.id) || [],

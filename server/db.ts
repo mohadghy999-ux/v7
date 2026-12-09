@@ -603,6 +603,7 @@ const SQLITE_SCHEMA_SQL = `
       'admin_adjustment',
       'reversal'
     )),
+    wallet_scope TEXT NOT NULL DEFAULT 'both' CHECK (wallet_scope IN ('both', 'rewards_only', 'leaderboard_only')),
     amount REAL NOT NULL,
     attendance_date TEXT,
     reference_id TEXT UNIQUE,
@@ -1040,6 +1041,7 @@ const POSTGRES_SCHEMA_SQL = `
       'admin_adjustment',
       'reversal'
     )),
+    wallet_scope TEXT NOT NULL DEFAULT 'both' CHECK (wallet_scope IN ('both', 'rewards_only', 'leaderboard_only')),
     amount DOUBLE PRECISION NOT NULL,
     attendance_date TEXT,
     reference_id TEXT UNIQUE,
@@ -1315,6 +1317,8 @@ export async function initDatabase(): Promise<void> {
         END
         $$;
       `);
+      await client.query(`ALTER TABLE points_transactions ADD COLUMN IF NOT EXISTS wallet_scope TEXT NOT NULL DEFAULT 'both';`);
+      await client.query(`UPDATE points_transactions SET wallet_scope = 'rewards_only' WHERE reference_id LIKE 'reward_redeem:%' AND COALESCE(wallet_scope, 'both') <> 'rewards_only';`);
       await client.query(`DROP TRIGGER IF EXISTS enforce_max_three_student_accounts ON student_device_accounts;`);
       await client.query(`DROP FUNCTION IF EXISTS check_max_three_student_accounts();`);
 
@@ -1565,6 +1569,13 @@ export async function initDatabase(): Promise<void> {
   if (!attCols.some((c) => c.name === 'is_late')) {
     await db.exec(`ALTER TABLE attendance_records ADD COLUMN is_late INTEGER NOT NULL DEFAULT 0;`);
   }
+  const ptCols = await db.all<{ name: string }>(`PRAGMA table_info(points_transactions)`);
+  if (!ptCols.some((c) => c.name === 'wallet_scope')) {
+    await db.exec(`ALTER TABLE points_transactions ADD COLUMN wallet_scope TEXT NOT NULL DEFAULT 'both';`);
+  }
+  await db.run(
+    `UPDATE points_transactions SET wallet_scope = 'rewards_only' WHERE reference_id LIKE 'reward_redeem:%' AND COALESCE(wallet_scope, 'both') != 'rewards_only'`
+  );
 
   if (!process.env.SESSION_SECRET?.trim()) {
     const existingAuthKey = await db.get<{ session_secret: string }>(

@@ -2269,8 +2269,16 @@ export function registerRoutes(app: Express): void {
       }
 
       const summary = await getStudentPointsSummary(studentId);
-      if (summary.balance < reward.points_cost) {
-        res.status(409).json({ error: `رصيدك الحالي (${summary.balance}) لا يكفي لطلب هذه المكافأة (${reward.points_cost} نقطة).` });
+      if (summary.rewardsBalance < reward.points_cost) {
+        res.status(409).json({
+          error: `رصيد نقاط الجوائز الحالي (${summary.rewardsBalance}) لا يكفي لطلب هذه المكافأة (${reward.points_cost} نقطة).`,
+        });
+        return;
+      }
+      if (summary.availableRewardsBalance < reward.points_cost) {
+        res.status(409).json({
+          error: `لديك طلبات جوائز قيد المراجعة تحجز ${summary.pendingRewardsCost} نقطة؛ الرصيد المتاح حالياً لطلبات جديدة هو ${summary.availableRewardsBalance} نقطة.`,
+        });
         return;
       }
 
@@ -2317,6 +2325,7 @@ export function registerRoutes(app: Express): void {
         status: string;
         avatar_url: string | null;
         points_balance: number | string;
+        reward_points_balance: number | string;
         memorization_points: number | string;
         rewards_points: number | string;
         deduction_points: number | string;
@@ -2331,10 +2340,11 @@ export function registerRoutes(app: Express): void {
           u.is_khatem,
           u.status,
           u.avatar_url,
-          COALESCE((SELECT SUM(pt.amount) FROM points_transactions pt WHERE pt.student_id = u.id), 0) AS points_balance,
+          COALESCE((SELECT SUM(CASE WHEN COALESCE(pt.wallet_scope, 'both') IN ('both', 'leaderboard_only') THEN pt.amount ELSE 0 END) FROM points_transactions pt WHERE pt.student_id = u.id), 0) AS points_balance,
+          COALESCE((SELECT SUM(CASE WHEN COALESCE(pt.wallet_scope, 'both') IN ('both', 'rewards_only') THEN pt.amount ELSE 0 END) FROM points_transactions pt WHERE pt.student_id = u.id), 0) AS reward_points_balance,
           COALESCE((SELECT SUM(pt.amount) FROM points_transactions pt WHERE pt.student_id = u.id AND pt.category = 'memorization'), 0) AS memorization_points,
           COALESCE((SELECT SUM(pt.amount) FROM points_transactions pt WHERE pt.student_id = u.id AND pt.category = 'reward'), 0) AS rewards_points,
-          COALESCE((SELECT ABS(SUM(CASE WHEN pt.amount < 0 THEN pt.amount ELSE 0 END)) FROM points_transactions pt WHERE pt.student_id = u.id), 0) AS deduction_points,
+          COALESCE((SELECT ABS(SUM(CASE WHEN pt.amount < 0 AND COALESCE(pt.wallet_scope, 'both') != 'rewards_only' THEN pt.amount ELSE 0 END)) FROM points_transactions pt WHERE pt.student_id = u.id), 0) AS deduction_points,
           COALESCE((SELECT COUNT(*) FROM attendance_records ar WHERE ar.student_id = u.id AND ar.status = 'present'), 0) AS present_days
          FROM users u
          LEFT JOIN groups g ON g.id = u.group_id
@@ -2356,6 +2366,7 @@ export function registerRoutes(app: Express): void {
           status: row.status || 'active',
           avatar_url: row.avatar_url || null,
           points_balance: roundToOneDecimal(Number(row.points_balance) || 0),
+          reward_points_balance: roundToOneDecimal(Number(row.reward_points_balance) || 0),
           memorization_points: roundToOneDecimal(Number(row.memorization_points) || 0),
           rewards_points: roundToOneDecimal(Number(row.rewards_points) || 0),
           deduction_points: roundToOneDecimal(Number(row.deduction_points) || 0),
@@ -2832,7 +2843,8 @@ export function registerRoutes(app: Express): void {
                   u.parent_relation,
                   u.telegram_chat_id, u.telegram_username, u.telegram_linked_at,
                   g.name as group_name,
-                  COALESCE((SELECT SUM(amount) FROM points_transactions pt WHERE pt.student_id = u.id), 0) as points_balance,
+                  COALESCE((SELECT SUM(CASE WHEN COALESCE(pt.wallet_scope, 'both') IN ('both', 'leaderboard_only') THEN pt.amount ELSE 0 END) FROM points_transactions pt WHERE pt.student_id = u.id), 0) as points_balance,
+                  COALESCE((SELECT SUM(CASE WHEN COALESCE(pt.wallet_scope, 'both') IN ('both', 'rewards_only') THEN pt.amount ELSE 0 END) FROM points_transactions pt WHERE pt.student_id = u.id), 0) as reward_points_balance,
                   (SELECT MAX(us.created_at) FROM user_sessions us WHERE us.user_id = u.id) as last_login_at,
                   (SELECT COUNT(*) FROM user_sessions us WHERE us.user_id = u.id AND us.revoked_at IS NULL AND us.expires_at > ?) as active_session_count
            FROM users u
@@ -2872,7 +2884,7 @@ export function registerRoutes(app: Express): void {
         db.get<{ s: number }>(
           `SELECT COALESCE(ABS(SUM(amount)), 0) as s
            FROM points_transactions
-           WHERE amount < 0 AND substr(created_at, 1, 10) = ?`,
+           WHERE amount < 0 AND COALESCE(wallet_scope, 'both') != 'rewards_only' AND substr(created_at, 1, 10) = ?`,
           todayCairo
         ),
       ]);
@@ -2885,6 +2897,7 @@ export function registerRoutes(app: Express): void {
       const overviewBotUsername = (msgSettingsForOverview?.telegram_bot_username || '').trim();
       for (const st of students) {
         st.points_balance = roundToOneDecimal(Number(st.points_balance || 0));
+        st.reward_points_balance = roundToOneDecimal(Number(st.reward_points_balance || 0));
         const sid = Number(st.id);
         st.telegram_connect_url =
           overviewBotUsername && Number.isInteger(sid) && sid > 0
@@ -3558,7 +3571,7 @@ export function registerRoutes(app: Express): void {
     authenticate,
     requireRoles('team', 'sheikh', 'teacher'),
     ah(async (req: AuthenticatedRequest, res) => {
-      const { studentId, amount, category, reason } = req.body || {};
+      const { studentId, amount, category, reason, walletScope } = req.body || {};
       const sid = Number(studentId);
       const pts = roundToOneDecimal(Number(amount));
       if (!sid || !Number.isFinite(pts) || pts === 0 || typeof reason !== 'string' || !reason.trim()) {
@@ -3568,15 +3581,18 @@ export function registerRoutes(app: Express): void {
 
       const allowedCats = ['reward', 'admin_adjustment', 'memorization', 'repetition_deduction'];
       const cat = allowedCats.includes(category) ? category : 'admin_adjustment';
+      const allowedScopes = ['both', 'rewards_only', 'leaderboard_only'];
+      const scope = allowedScopes.includes(walletScope) ? walletScope : 'both';
       const now = new Date().toISOString();
 
       const info = await db.run(
         `INSERT INTO points_transactions (
-          student_id, category, amount, attendance_date, reference_id, reason,
+          student_id, category, wallet_scope, amount, attendance_date, reference_id, reason,
           created_by_role, created_by_id, created_by_label, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         sid,
         cat,
+        scope,
         pts,
         getAcademyDateString(),
         `manual:${sid}:${Date.now()}:${crypto.randomInt(1000, 9999)}`,
@@ -3587,9 +3603,16 @@ export function registerRoutes(app: Express): void {
         now
       );
 
+      const scopeNote =
+        scope === 'rewards_only'
+          ? ' (في نقاط الجوائز فقط)'
+          : scope === 'leaderboard_only'
+          ? ' (في نقاط الليدر بورد فقط)'
+          : '';
+
       await createNotification({
         userId: sid,
-        title: pts > 0 ? `إضافة ${pts} نقطة` : `خصم ${Math.abs(pts)} نقطة`,
+        title: pts > 0 ? `إضافة ${pts} نقطة${scopeNote}` : `خصم ${Math.abs(pts)} نقطة${scopeNote}`,
         body: reason.trim(),
         type: pts > 0 ? 'success' : 'warning',
       });
@@ -3601,7 +3624,7 @@ export function registerRoutes(app: Express): void {
         action: 'points_adjusted',
         targetType: 'student',
         targetId: sid,
-        details: `${pts > 0 ? '+' : ''}${pts} نقطة (${cat}) — ${reason.trim()}`,
+        details: `${pts > 0 ? '+' : ''}${pts} نقطة (${cat} · ${scope}) — ${reason.trim()}`,
         impersonationSessionId: req.auth!.impersonation?.sessionId ?? null,
       });
 
@@ -3702,45 +3725,77 @@ export function registerRoutes(app: Express): void {
       }
 
       const now = new Date().toISOString();
-      await db.transaction(async (tx) => {
-        await tx.run(
-          `UPDATE reward_requests SET status = ?, admin_note = ?, reviewed_by_label = ?, updated_at = ?
-           WHERE id = ?`,
-          status,
-          typeof adminNote === 'string' ? adminNote.trim() : null,
-          req.auth!.label,
-          now,
-          reqId
-        );
+      try {
+        await db.transaction(async (tx) => {
+          const freshReq = await tx.get<{ status: string }>('SELECT status FROM reward_requests WHERE id = ?', reqId);
+          if (!freshReq || freshReq.status !== 'pending') {
+            throw new Error('ALREADY_REVIEWED');
+          }
 
-        if (status === 'approved') {
+          if (status === 'approved') {
+            const balRow = await tx.get<{ rewards_balance: number }>(
+              `SELECT COALESCE(SUM(CASE WHEN COALESCE(wallet_scope, 'both') IN ('both', 'rewards_only') THEN amount ELSE 0 END), 0) AS rewards_balance
+               FROM points_transactions
+               WHERE student_id = ?`,
+              rr.student_id
+            );
+            const currentRewardsBal = roundToOneDecimal(Number(balRow?.rewards_balance || 0));
+            if (currentRewardsBal < rr.points_cost) {
+              throw new Error(`INSUFFICIENT_REWARD_POINTS:${currentRewardsBal}`);
+            }
+
+            await tx.run(
+              `INSERT INTO points_transactions (
+                student_id, category, wallet_scope, amount, reference_id, reason,
+                created_by_role, created_by_id, created_by_label, created_at
+              ) VALUES (?, 'admin_adjustment', 'rewards_only', ?, ?, ?, ?, ?, ?, ?)`,
+              rr.student_id,
+              -rr.points_cost,
+              `reward_redeem:${reqId}`,
+              `شراء واستبدال جائزة من نقاط الجوائز فقط (طلب #${reqId})`,
+              req.auth!.role,
+              req.auth!.userId || req.auth!.teamSessionId || null,
+              req.auth!.label,
+              now
+            );
+            await tx.run(
+              'UPDATE rewards SET stock = CASE WHEN stock > 0 THEN stock - 1 ELSE 0 END WHERE id = ?',
+              rr.reward_id
+            );
+          }
+
           await tx.run(
-            `INSERT INTO points_transactions (
-              student_id, category, amount, reference_id, reason,
-              created_by_role, created_by_id, created_by_label, created_at
-            ) VALUES (?, 'admin_adjustment', ?, ?, ?, ?, ?, ?, ?)`,
-            rr.student_id,
-            -rr.points_cost,
-            `reward_redeem:${reqId}`,
-            `استبدال نقاط بمكافأة (طلب #${reqId})`,
-            req.auth!.role,
-            req.auth!.userId || req.auth!.teamSessionId || null,
+            `UPDATE reward_requests SET status = ?, admin_note = ?, reviewed_by_label = ?, updated_at = ?
+             WHERE id = ?`,
+            status,
+            typeof adminNote === 'string' ? adminNote.trim() : null,
             req.auth!.label,
-            now
+            now,
+            reqId
           );
-          await tx.run(
-            'UPDATE rewards SET stock = CASE WHEN stock > 0 THEN stock - 1 ELSE 0 END WHERE id = ?',
-            rr.reward_id
-          );
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'ALREADY_REVIEWED') {
+          res.status(409).json({ error: 'تمت مراجعة طلب المكافأة مسبقاً.' });
+          return;
         }
-      });
+        if (msg.startsWith('INSUFFICIENT_REWARD_POINTS:')) {
+          const bal = msg.split(':')[1] || '0';
+          res.status(409).json({
+            error: `رصيد نقاط الجوائز لدى الطالب (${bal} نقطة) لا يكفي لاعتماد هذه الجائزة (${rr.points_cost} نقطة).`,
+          });
+          return;
+        }
+        throw err;
+      }
 
       await createNotification({
         userId: rr.student_id,
         title: status === 'approved' ? 'تمت الموافقة على طلب المكافأة' : 'تحديث بخصوص طلب المكافأة',
         body:
           status === 'approved'
-            ? `تم اعتماد طلبك وخصم ${rr.points_cost} نقطة.`
+            ? `تم اعتماد طلبك وخصم ${rr.points_cost} نقطة من رصيد نقاط الجوائز فقط (نقاط الليدر بورد الخاصة بك لم تتأثر).`
             : `لم يتم اعتماد طلب المكافأة.${adminNote ? ` الملاحظة: ${adminNote}` : ''}`,
         type: status === 'approved' ? 'success' : 'warning',
       });
